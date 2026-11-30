@@ -13,7 +13,9 @@ from razorpay_payment.razorpay.doctype.razorpay_settings import razorpay_setting
 from razorpay_payment.templates.pages import razorpay_checkout
 
 
-class TestCollectNow(TestCase):
+class CollectNowTestCase(TestCase):
+	"""Shared fixtures: one opted-in checkout with the database and Razorpay API mocked."""
+
 	def setUp(self):
 		self.checkout = {
 			collect_now.POLICY: True,
@@ -78,6 +80,8 @@ class TestCollectNow(TestCase):
 	def _verify(self, **kwargs):
 		return collect_now.verify_and_settle(self.settings, "IR-1", **kwargs)
 
+
+class TestCollectNow(CollectNowTestCase):
 	def test_checkout_policy_is_server_controlled(self):
 		with (
 			patch.object(razorpay_settings, "frappe") as frappe,

@@ -1,17 +1,20 @@
 # Copyright (c) 2021, Frappe Technologies Pvt. Ltd. and Contributors
 # License: MIT. See LICENSE
 import json
+from urllib.parse import quote
 
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, get_url, validate_email_address
 from payment_core.utils import guard_payment_reference, validate_integration_request
 
+from razorpay_payment.gateway import collect_now
 from razorpay_payment.gateway.collect_now import POLICY, is_payable, record_client_failure
-from razorpay_payment.gateway.references import assert_reference_payable
+from razorpay_payment.gateway.references import assert_reference_payable, get_razorpay_notes
 
 no_cache = 1
+EMBEDDED_CALLBACK = "razorpay_payment.templates.pages.razorpay_checkout.embedded_callback"
 
 expected_keys = (
 	"amount",
@@ -41,6 +44,7 @@ def get_context(context):
 			# Collect Now skips the payable check at payment time, so a stale link must not open checkout.
 			payable = is_payable(payment_details)
 			context.api_key = frappe.get_doc("Razorpay Settings").get_settings(payment_details).api_key
+		context.embedded = collect_now.is_embedded(payment_details)
 
 		for key in expected_keys:
 			context[key] = payment_details[key]
@@ -55,6 +59,11 @@ def get_context(context):
 		context["subscription_id"] = (
 			payment_details["subscription_id"] if payment_details.get("subscription_id") else ""
 		)
+		if context.embedded:
+			context.embedded_checkout_url = collect_now.EMBEDDED_CHECKOUT_URL
+			context.embedded_fields = get_embedded_fields(context.api_key, context["token"], payment_details)
+			# After a cancel, wait for the payer instead of sending them straight back.
+			context.embedded_cancelled = cint(frappe.form_dict.get("cancelled"))
 
 	except Exception:
 		frappe.redirect_to_message(
@@ -76,6 +85,27 @@ def get_context(context):
 		)
 		frappe.local.flags.redirect_location = frappe.local.response.location
 		raise frappe.Redirect
+
+
+def get_embedded_fields(api_key, token, data):
+	"""Form fields for Razorpay's hosted page, taken only from the stored checkout data."""
+	fields = [
+		("key_id", api_key),
+		("order_id", data["order_id"]),
+		("amount", cint(data["amount"])),
+		("currency", data["currency"]),
+		("name", data.get("title") or ""),
+		("description", data.get("description") or ""),
+		("prefill[name]", data.get("payer_name") or ""),
+		# An invalid prefilled email blocks the hosted page without letting the payer correct it.
+		("prefill[email]", validate_email_address(data.get("payer_email") or "")),
+		("callback_url", get_url(f"/api/method/{EMBEDDED_CALLBACK}?token={token}")),
+		("cancel_url", get_url(f"/razorpay_checkout?token={token}&cancelled=1")),
+	]
+	fields += [
+		(f"notes[{key}]", value) for key, value in get_razorpay_notes(data, integration_request=token).items()
+	]
+	return [(name, value) for name, value in fields if value not in (None, "")]
 
 
 def get_api_key():
@@ -152,3 +182,63 @@ def record_payment_failure(token: str, error: str):
 	except ValueError:
 		return
 	record_client_failure(token, payload)
+
+
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
+@rate_limit(limit=30, seconds=60 * 60)
+def embedded_callback(token: str):
+	"""Receive the result Razorpay's hosted page posts back, then redirect the payer.
+
+	The Integration Request token authorizes the guest call, as in make_payment. A success is
+	settled only after the signature and Status API checks; a failure is stored as evidence.
+	"""
+	location = _embedded_result(token, frappe.form_dict)
+	# Answer with a redirect so a browser refresh does not post the result again.
+	frappe.local.response["type"] = "redirect"
+	frappe.local.response["location"] = _site_path(location or frappe.local.response.get("location"))
+
+
+def _embedded_result(token, form):
+	row = frappe.db.get_value(
+		"Integration Request", token, ["integration_request_service", "data"], as_dict=True
+	)
+	stored = json.loads(row.data or "{}") if row and row.integration_request_service == "Razorpay" else {}
+	if not collect_now.is_embedded(stored):
+		return "/payment-failed"
+
+	if form.get("razorpay_payment_id"):
+		params = {
+			key: form.get(key) for key in ("razorpay_payment_id", "razorpay_order_id", "razorpay_signature")
+		}
+		# Undo only the failed verification, not the rest of the request.
+		frappe.db.savepoint("embedded_callback")
+		try:
+			result = collect_now.handle_callback(frappe.get_doc("Razorpay Settings"), token, stored, params)
+		except Exception:
+			frappe.db.rollback(save_point="embedded_callback")
+			frappe.log_error(title="Razorpay embedded checkout callback failed")
+			return frappe.redirect_to_message(
+				_("Payment confirmation pending"),
+				_(
+					"We are checking your payment with Razorpay. Please wait for confirmation before paying again."
+				),
+			)
+		return result.get("redirect_to")
+
+	error = collect_now.parse_form_error(form)
+	if error is not None:
+		record_client_failure(token, error)
+	retry_url = get_url(f"/razorpay_checkout?token={quote(token)}")
+	return frappe.redirect_to_message(
+		_("Payment Failed"),
+		_("Your payment was not completed. {0}").format(f'<a href="{retry_url}">{_("Try again")}</a>'),
+		http_status_code=400,
+		indicator_color="red",
+	)
+
+
+def _site_path(location):
+	location = location or "/payment-failed"
+	return location if location.startswith(("/", "http://", "https://")) else f"/{location}"
