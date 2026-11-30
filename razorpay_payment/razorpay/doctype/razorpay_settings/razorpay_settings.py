@@ -293,6 +293,8 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 			self.client = get_razorpay_client(self)
 
 	def validate(self):
+		if cint(self.get(collect_now.EMBEDDED_SETTING)) and not cint(self.get(collect_now.POLICY)):
+			frappe.throw(_("Embedded Checkout requires Status API Verification."))
 		# Link Payment Gateway to this controller (needed by plan sync).
 		create_payment_gateway("Razorpay", settings="Razorpay Settings", controller=self.name)
 		# Backfill link on pre-existing gateways created without it.
@@ -465,12 +467,16 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		is_subscription = is_subscription_reference(kwargs)
 		# Collect Now uses ERPNext Payment Entry settlement even when the shared ledger is enabled.
 		kwargs.pop(collect_now.POLICY, None)
+		kwargs.pop(collect_now.CHECKOUT_MODE, None)
 		if (
 			reference_doctype == "Payment Request"
 			and not is_subscription
 			and cint(self.get(collect_now.POLICY))
 		):
 			kwargs[collect_now.POLICY] = True
+			# The checkout mode is fixed when the link is created, so links already sent keep working.
+			if cint(self.get(collect_now.EMBEDDED_SETTING)):
+				kwargs[collect_now.CHECKOUT_MODE] = collect_now.EMBEDDED
 
 		# Shared-ledger transactions supply the outstanding amount for retries and partial payments.
 		ledger_available = not kwargs.get(collect_now.POLICY) and frappe.db.table_exists(

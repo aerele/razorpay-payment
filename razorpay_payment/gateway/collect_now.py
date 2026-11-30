@@ -1,5 +1,7 @@
 """Independent Razorpay payment verification for opted-in ERPNext checkouts."""
 
+import json
+
 import frappe
 from frappe import _
 from frappe.integrations.utils import make_get_request, make_post_request
@@ -10,6 +12,11 @@ from razorpay_payment.gateway.client import verify_payment_signature
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
 
 POLICY = "require_collect_now_status_verification"
+EMBEDDED_SETTING = "use_embedded_checkout"
+# Stored on the Integration Request when the link is created.
+CHECKOUT_MODE = "checkout_mode"
+EMBEDDED = "embedded"
+EMBEDDED_CHECKOUT_URL = f"{RAZORPAY_API_BASE}/checkout/embedded"
 STATUS_API_TIMEOUT = 10
 # Razorpay keeps asking the bank about an unresolved payment for five days (late authorization).
 RETRY_WINDOW_DAYS = 5
@@ -182,6 +189,40 @@ def verify_and_settle(settings, checkout, payment_id=None, *, allow_capture=Fals
 
 	_record(checkout, row, data, calls, "verified", "Completed", payment_id, provider_status)
 	return "completed"
+
+
+def is_embedded(data):
+	return bool(data.get(POLICY)) and data.get(CHECKOUT_MODE) == EMBEDDED
+
+
+def parse_form_error(form):
+	"""Read the failure Razorpay posts to an embedded checkout's callback URL.
+
+	Accepts flat ``error[code]`` fields with ``error[metadata]`` either as a JSON string or as
+	``error[metadata][payment_id]`` fields. Returns None when the form carries no error.
+	"""
+	error, metadata, found = {}, {}, False
+	for key, value in form.items():
+		if not (isinstance(key, str) and key.startswith("error[") and key.endswith("]")):
+			continue
+		found = True
+		parts = key[len("error[") : -1].split("][")
+		if parts[0] != "metadata":
+			if len(parts) == 1:
+				error[parts[0]] = value
+		elif len(parts) == 2:
+			metadata[parts[1]] = value
+		elif isinstance(value, str):
+			try:
+				parsed = json.loads(value)
+			except ValueError:
+				parsed = None
+			if isinstance(parsed, dict):
+				metadata.update(parsed)
+	if not found:
+		return None
+	error["metadata"] = metadata
+	return error
 
 
 def record_client_failure(checkout, error):

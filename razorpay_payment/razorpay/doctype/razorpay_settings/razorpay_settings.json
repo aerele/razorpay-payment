@@ -164,6 +164,14 @@
    "fieldname": "require_collect_now_status_verification",
    "fieldtype": "Check",
    "label": "Require Status API Verification"
+  },
+  {
+   "default": "0",
+   "depends_on": "require_collect_now_status_verification",
+   "description": "Send payers to Razorpay's hosted payment page instead of opening the Checkout popup. Applies to new Payment Requests.",
+   "fieldname": "use_embedded_checkout",
+   "fieldtype": "Check",
+   "label": "Use Embedded Checkout"
   }
  ],
  "hide_heading": 0,

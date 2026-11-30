@@ -5,16 +5,36 @@
 {%- block header -%}{% endblock %}
 
 {% block script %}
+{% if embedded and not embedded_cancelled %}
+<script>
+	document.addEventListener("DOMContentLoaded", function () {
+		document.getElementById("razorpay-embedded-checkout").submit();
+	});
+</script>
+{% elif not embedded %}
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>{% include "templates/includes/razorpay_checkout.js" %}</script>
+{% endif %}
 {% endblock %}
 
 {%- block page_content -%}
 
+{% if embedded %}
+<form id="razorpay-embedded-checkout" method="POST" action="{{ embedded_checkout_url|e }}" class="text-center">
+	{% for name, value in embedded_fields %}
+	<input type="hidden" name="{{ name|e }}" value="{{ value|e }}">
+	{% endfor %}
+	<p class="lead">
+		{% if embedded_cancelled %}{{ _("Payment cancelled") }}{% else %}{{ _("Redirecting to the payment page") }}{% endif %}
+	</p>
+	<button type="submit" class="btn btn-primary">{{ _("Continue to payment") }}</button>
+</form>
+{% else %}
 <p class='lead text-center centered'>
 	<span class='razorpay-loading'>Loading Payment System</span>
 	<span class='razorpay-confirming hidden'>Confirming Payment</span>
 </p>
+{% endif %}
 
 {% endblock %}
 
