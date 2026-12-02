@@ -71,6 +71,7 @@ from frappe.integrations.utils import (
 	make_post_request,
 )
 from frappe.model.document import Document
+from frappe.rate_limiter import rate_limit
 from frappe.utils import call_hook_method, cint, flt, get_datetime, get_timestamp, get_url, now_datetime
 from payment_core.api.gateway import GatewayControllerMixin
 from payment_core.payment_ledger.status_flow import PaymentTransactionStatus
@@ -1316,6 +1317,7 @@ def order_payment_success(integration_request: str, params: str):
 
 
 @frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@rate_limit(limit=30, seconds=60 * 60)
 def order_payment_failure(integration_request: str, params: str):
 	"""Called by razorpay.js on failure.
 

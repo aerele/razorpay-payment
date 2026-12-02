@@ -8,7 +8,7 @@ from frappe import _dict
 from razorpay_payment.gateway import collect_now
 from razorpay_payment.razorpay.doctype.razorpay_settings import razorpay_settings
 from razorpay_payment.templates.pages import razorpay_checkout
-from razorpay_payment.tests.test_collect_now import CollectNowTestCase
+from razorpay_payment.tests.test_collect_now import CollectNowTestCase, status_link
 
 SIGNATURE = hmac.new(b"secret", b"order_1|pay_1", hashlib.sha256).hexdigest()
 
@@ -121,7 +121,7 @@ class TestEmbeddedCheckout(CollectNowTestCase):
 		for _attempt in range(2):
 			response = self._callback(**form)
 			self.assertEqual(response["type"], "redirect")
-			self.assertEqual(response["location"], "/payment-success?doctype=Payment+Request&docname=PR-1")
+			self.assertEqual(response["location"], status_link())
 		self.settings.settle_payment_request.assert_called_once()
 		self.assertEqual(self.row.status, "Completed")
 
@@ -145,7 +145,14 @@ class TestEmbeddedCheckout(CollectNowTestCase):
 		self.fetch.assert_not_called()
 		self.settings.settle_payment_request.assert_not_called()
 
-	def test_failure_post_is_stored_as_evidence(self):
+	def test_reported_failure_is_confirmed_with_razorpay(self):
+		self.fetch.return_value = {
+			**self.payment,
+			"id": "pay_2",
+			"status": "failed",
+			"error_code": "BAD_REQUEST_ERROR",
+			"error_reason": "payment_failed",
+		}
 		response = self._callback(
 			**{
 				"error[code]": "BAD_REQUEST_ERROR",
@@ -154,11 +161,27 @@ class TestEmbeddedCheckout(CollectNowTestCase):
 				"error[metadata]": json.dumps({"payment_id": "pay_2", "order_id": "order_1"}),
 			}
 		)
-		self.assertEqual(response["location"], "/message?title=Payment Failed")
-		entry = self._evidence()[-1]
-		self.assertEqual(entry["source"], "browser")
-		self.assertEqual(entry["payment_id"], "pay_2")
-		self.assertEqual(entry["error"]["code"], "BAD_REQUEST_ERROR")
+		self.assertEqual(response["location"], status_link())
+		# Razorpay's data is read first; the browser report only adds to it
+		check, browser = self._evidence()
+		self.assertEqual((browser["source"], browser["payment_id"]), ("browser", "pay_2"))
+		self.assertEqual((check["outcome"], check["provider_status"]), ("verified", "failed"))
+		self.fetch.assert_called_once_with(
+			f"{collect_now.RAZORPAY_API_BASE}/payments/pay_2",
+			auth=("sandbox", "secret"),
+			timeout=collect_now.STATUS_API_TIMEOUT,
+		)
+		self.assertEqual(self.row.status, "Failed")
+		self.assertEqual(self.attempts["pay_2"]["status"], "Failed")
+		self.assertEqual(self.attempts["pay_2"]["error_code"], "BAD_REQUEST_ERROR")
+		# Razorpay gave no description, so the browser's fills the gap
+		self.assertEqual(self.attempts["pay_2"]["error_description"], "Payment failed")
+		self.settings.settle_payment_request.assert_not_called()
+
+	def test_unconfirmed_failure_report_settles_nothing(self):
+		response = self._callback(**{"error[code]": "BAD_REQUEST_ERROR", "error[metadata]": "{}"})
+		self.assertEqual(response["location"], status_link())
+		self.assertEqual(self._evidence()[-1]["source"], "browser")
 		self.assertEqual(self.row.status, "Queued")
 		self.fetch.assert_not_called()
 
@@ -167,7 +190,7 @@ class TestEmbeddedCheckout(CollectNowTestCase):
 			response = self._callback(
 				razorpay_payment_id="pay_1", razorpay_order_id="order_1", razorpay_signature=SIGNATURE
 			)
-		self.assertEqual(response["location"], "/message?title=Payment confirmation pending")
+		self.assertEqual(response["location"], status_link())
 		self.page.db.savepoint.assert_called_once_with("embedded_callback")
 		self.page.db.rollback.assert_called_once_with(save_point="embedded_callback")
 		self.page.log_error.assert_called_once()

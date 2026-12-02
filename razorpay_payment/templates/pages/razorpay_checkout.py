@@ -1,7 +1,6 @@
 # Copyright (c) 2021, Frappe Technologies Pvt. Ltd. and Contributors
 # License: MIT. See LICENSE
 import json
-from urllib.parse import quote
 
 import frappe
 from frappe import _
@@ -212,31 +211,32 @@ def _embedded_result(token, form):
 		params = {
 			key: form.get(key) for key in ("razorpay_payment_id", "razorpay_order_id", "razorpay_signature")
 		}
-		# Undo only the failed verification, not the rest of the request.
-		frappe.db.savepoint("embedded_callback")
-		try:
-			result = collect_now.handle_callback(frappe.get_doc("Razorpay Settings"), token, stored, params)
-		except Exception:
-			frappe.db.rollback(save_point="embedded_callback")
-			frappe.log_error(title="Razorpay embedded checkout callback failed")
-			return frappe.redirect_to_message(
-				_("Payment confirmation pending"),
-				_(
-					"We are checking your payment with Razorpay. Please wait for confirmation before paying again."
-				),
-			)
-		return result.get("redirect_to")
+		return _verify_embedded(
+			token, lambda settings: collect_now.handle_callback(settings, token, stored, params)
+		)
 
 	error = collect_now.parse_form_error(form)
-	if error is not None:
-		record_client_failure(token, error)
-	retry_url = get_url(f"/razorpay_checkout?token={quote(token)}")
-	return frappe.redirect_to_message(
-		_("Payment Failed"),
-		_("Your payment was not completed. {0}").format(f'<a href="{retry_url}">{_("Try again")}</a>'),
-		http_status_code=400,
-		indicator_color="red",
-	)
+	if error is None:
+		return collect_now.result_url(token)
+	if payment_id := collect_now.reported_payment_id(stored, error):
+		# Razorpay's data creates the attempt row first; the browser's error fields are added after.
+		_verify_embedded(
+			token, lambda settings: collect_now.verify_and_settle(settings, token, payment_id=payment_id)
+		)
+	record_client_failure(token, error)
+	return collect_now.result_url(token)
+
+
+def _verify_embedded(token, verify):
+	# Undo only the failed verification, not the rest of the request.
+	frappe.db.savepoint("embedded_callback")
+	try:
+		result = verify(frappe.get_doc("Razorpay Settings"))
+	except Exception:
+		frappe.db.rollback(save_point="embedded_callback")
+		frappe.log_error(title="Razorpay embedded checkout callback failed")
+		return collect_now.result_url(token)
+	return result.get("redirect_to") if isinstance(result, dict) else collect_now.result_url(token)
 
 
 def _site_path(location):

@@ -4,13 +4,24 @@ import json
 from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 from frappe import _dict
+from payment_core.payment_status import get_payment_status_url
 
 from razorpay_payment.gateway import collect_now, reconciliation
 from razorpay_payment.gateway.references import merge_checkout_params
 from razorpay_payment.razorpay.doctype.razorpay_settings import razorpay_settings
 from razorpay_payment.templates.pages import razorpay_checkout
+
+
+def status_query(url):
+	return urlsplit(url).query
+
+
+def status_link():
+	"""The signed status-page link the shared fixtures' checkout redirects to."""
+	return get_payment_status_url("Payment Request", "PR-1", transaction="IR-1")
 
 
 class CollectNowTestCase(TestCase):
@@ -46,8 +57,10 @@ class CollectNowTestCase(TestCase):
 		self.frappe.qb.from_.return_value.select.return_value.where.return_value.for_update.return_value.run.return_value = [
 			self.row
 		]
+		self.attempts = {}
 		self.frappe.db.set_value.side_effect = self._write
 		self.frappe.db.get_value.side_effect = self._get_value
+		self.frappe.get_doc.side_effect = self._get_doc
 		self.enterContext(patch.object(collect_now, "now_datetime", return_value=datetime(2026, 11, 25)))
 		self.enterContext(
 			patch.object(
@@ -62,9 +75,24 @@ class CollectNowTestCase(TestCase):
 		self.capture = self.enterContext(patch.object(collect_now, "make_post_request"))
 
 	def _write(self, doctype, name, values, value=None, **kwargs):
-		self.row.update(values if isinstance(values, dict) else {values: value})
+		values = values if isinstance(values, dict) else {values: value}
+		if doctype == collect_now.ATTEMPT:
+			self.attempts[name].update(values)
+		else:
+			self.row.update(values)
+
+	def _get_doc(self, *args, **kwargs):
+		if args and isinstance(args[0], dict) and args[0].get("doctype") == collect_now.ATTEMPT:
+			self.attempts[args[0]["payment_id"]] = dict(args[0])
+		return self.frappe.get_doc.return_value
 
 	def _get_value(self, doctype, filters, fieldname=None, **kwargs):
+		if doctype == collect_now.ATTEMPT:
+			if filters not in self.attempts or not kwargs.get("for_update"):
+				return None
+			if fieldname == "name":
+				return filters
+			return _dict({field: self.attempts[filters].get(field) for field in fieldname})
 		if doctype == "Payment Request":
 			return self.payment_request
 		if fieldname == "creation":
@@ -193,7 +221,7 @@ class TestCollectNow(CollectNowTestCase):
 
 		params["razorpay_signature"] = hmac.new(b"secret", b"order_1|pay_1", hashlib.sha256).hexdigest()
 		result = collect_now.handle_callback(self.settings, "IR-1", self.checkout, params)
-		self.assertEqual(result["redirect_to"], "payment-success?doctype=Payment+Request&docname=PR-1")
+		self.assertEqual(result["redirect_to"], status_link())
 		self.assertNotIn("razorpay_signature", json.loads(self.row.data))
 
 	def test_webhook_uses_independently_fetched_status(self):

@@ -2,7 +2,9 @@
 
 {% block title %} Payment {% endblock %}
 
+{%- block navbar -%}{%- endblock -%}
 {%- block header -%}{% endblock %}
+{%- block footer -%}{%- endblock -%}
 
 {% block script %}
 {% if embedded and not embedded_cancelled %}
@@ -20,7 +22,7 @@
 {%- block page_content -%}
 
 {% if embedded %}
-<form id="razorpay-embedded-checkout" method="POST" action="{{ embedded_checkout_url|e }}" class="text-center">
+<form id="razorpay-embedded-checkout" method="POST" action="{{ embedded_checkout_url|e }}" class="text-center centered">
 	{% for name, value in embedded_fields %}
 	<input type="hidden" name="{{ name|e }}" value="{{ value|e }}">
 	{% endfor %}
@@ -40,9 +42,9 @@
 
 {% block style %}
 <style>
-	header, footer {
-		display: none;
+	#razorpay-embedded-checkout {
+		width: 100%;
+		padding: 0 1rem;
 	}
-
 </style>
 {% endblock %}

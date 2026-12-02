@@ -1,14 +1,15 @@
 """Independent Razorpay payment verification for opted-in ERPNext checkouts."""
 
 import json
+from datetime import UTC, datetime
 
 import frappe
 from frappe import _
 from frappe.integrations.utils import make_get_request, make_post_request
-from frappe.utils import add_to_date, get_datetime, now_datetime
-from payment_core.utils import success_redirect
+from frappe.utils import add_to_date, convert_utc_to_system_timezone, get_datetime, now_datetime
+from payment_core.payment_status import get_payment_status_url
 
-from razorpay_payment.gateway.client import verify_payment_signature
+from razorpay_payment.gateway.client import from_minor_units, verify_payment_signature
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
 
 POLICY = "require_collect_now_status_verification"
@@ -51,6 +52,17 @@ PAYMENT_FIELDS = (
 CLIENT_ERROR_FIELDS = ("code", "description", "source", "step", "reason")
 CLIENT_ERROR_MAX_LENGTH = 140
 DEDUPE_KEYS = ("source", "outcome", "payment_id", "provider_status", "error")
+ATTEMPT = "Razorpay Payment Attempt"
+ATTEMPT_STATUSES = {
+	"created": "Created",
+	"authorized": "Authorized",
+	"captured": "Captured",
+	"failed": "Failed",
+	"refunded": "Refunded",
+}
+ATTEMPT_ERROR_FIELDS = ("code", "description", "reason", "source", "step")
+# Integration Request status -> payment_core status-page state; anything else is still pending.
+STATUS_PAGE_STATES = {"Completed": "success", "Failed": "failed", "Cancelled": "not_applied"}
 
 
 def find_checkout(order_id):
@@ -76,23 +88,88 @@ def handle_callback(settings, checkout, data, params):
 		return {"redirect_to": "/payment-failed", "status": 401}
 
 	result = verify_and_settle(settings, checkout, payment_id=payment_id)
-	if result == "completed":
-		return {
-			"redirect_to": success_redirect(
-				reference_doctype=data["reference_doctype"], reference_docname=data["reference_docname"]
-			),
-			"status": 200,
-		}
-	if result in ("invalid", "failed"):
+	if result == "invalid":
 		return {"redirect_to": "/payment-failed", "status": 400}
+	# The status page reads the saved status, so the payer sees what the database records.
+	return {"redirect_to": result_url(checkout), "status": 400 if result == "failed" else 200}
+
+
+def result_url(checkout):
+	"""Signed link to payment_core's status page for this checkout."""
+	row = frappe.db.get_value(
+		"Integration Request", checkout, ["reference_doctype", "reference_docname", "data"], as_dict=True
+	)
+	if not row:
+		return "/payment-failed"
+	return get_payment_status_url(
+		row.reference_doctype,
+		row.reference_docname,
+		transaction=checkout,
+		redirect_to=frappe.parse_json(row.data or "{}").get("redirect_to"),
+	)
+
+
+def payment_status(reference_doctype, reference_docname, transaction=None):
+	"""payment_core ``payment_status_providers`` hook for status-verified checkouts.
+
+	Answers only for a Collect Now checkout bound to the signed reference; the
+	webhook and the retry job settle a pending order, so this only reads.
+	"""
+	if not transaction:
+		return None
+	row = frappe.db.get_value(
+		"Integration Request",
+		transaction,
+		[
+			"integration_request_service",
+			"reference_doctype",
+			"reference_docname",
+			"status",
+			"data",
+			"output",
+			"modified",
+		],
+		as_dict=True,
+	)
+	if (
+		not row
+		or row.integration_request_service != "Razorpay"
+		or (row.reference_doctype, row.reference_docname) != (reference_doctype, reference_docname)
+	):
+		return None
+	data = frappe.parse_json(row.data or "{}")
+	if not data.get(POLICY) or not data.get("order_id"):
+		return None
+
+	state = STATUS_PAGE_STATES.get(row.status, "pending")
+	# An unsigned browser report cannot fail the order, but the payer may still try again while
+	# nothing is authorized: the order accepts only one successful payment.
+	retry_after_report = (
+		row.status == "Queued"
+		and any(entry.get("outcome") == "client_reported_failure" for entry in _evidence(row.output))
+		and is_payable(data)
+	)
+	payment_id = data.get("razorpay_payment_id")
+	attempt = (
+		frappe.db.get_value(ATTEMPT, payment_id, ["attempted_at", "method"], as_dict=True)
+		if payment_id
+		else None
+	) or frappe._dict()
 	return {
-		"redirect_to": frappe.redirect_to_message(
-			_("Payment confirmation pending"),
-			_(
-				"We are checking your payment with Razorpay. Please wait for confirmation before paying again."
-			),
-		),
-		"status": 200,
+		"state": state,
+		"reference": reference_docname,
+		"amount": from_minor_units(data.get("amount"), data.get("currency")),
+		"currency": data.get("currency"),
+		"order_id": data["order_id"],
+		"payment_id": payment_id,
+		"method": attempt.method,
+		"paid_at": attempt.attempted_at or row.modified,
+		"message": _("Your last attempt did not go through. You can try again.")
+		if retry_after_report
+		else None,
+		"retry_url": f"/razorpay_checkout?token={transaction}"
+		if retry_after_report or (state == "failed" and is_payable(data))
+		else None,
 	}
 
 
@@ -226,7 +303,7 @@ def parse_form_error(form):
 
 
 def record_client_failure(checkout, error):
-	"""Store a failure reported by the payer's browser.
+	"""Store a failure reported by the payer's browser and return its payment ID, if valid.
 
 	The report is unsigned, so it never changes the checkout status or bound payment.
 	The scheduled Status API check confirms the provider state of the order.
@@ -238,13 +315,8 @@ def record_client_failure(checkout, error):
 	if not data.get(POLICY):
 		return
 
-	error = error if isinstance(error, dict) else {}
-	if isinstance(error.get("error"), dict):
-		error = error["error"]
-	metadata = error.get("metadata") if isinstance(error.get("metadata"), dict) else {}
-	payment_id = metadata.get("payment_id")
-	if not _is_payment_id(payment_id) or metadata.get("order_id") != data.get("order_id"):
-		payment_id = None
+	error = _client_error(error)
+	payment_id = reported_payment_id(data, error)
 	reported = {
 		key: str(error[key])[:CLIENT_ERROR_MAX_LENGTH]
 		for key in CLIENT_ERROR_FIELDS
@@ -261,6 +333,21 @@ def record_client_failure(checkout, error):
 		source="browser",
 		error=reported,
 	)
+	return payment_id
+
+
+def reported_payment_id(data, error):
+	"""The payment ID a browser failure report names for this checkout's order, if any."""
+	error = _client_error(error)
+	metadata = error.get("metadata") if isinstance(error.get("metadata"), dict) else {}
+	payment_id = metadata.get("payment_id")
+	if _is_payment_id(payment_id) and metadata.get("order_id") == data.get("order_id"):
+		return payment_id
+
+
+def _client_error(error):
+	error = error if isinstance(error, dict) else {}
+	return error["error"] if isinstance(error.get("error"), dict) else error
 
 
 def retry_pending():
@@ -477,6 +564,10 @@ def _record(
 	error=None,
 ):
 	"""Append redacted evidence of one check; repeats of the same result only bump a counter."""
+	if source == "browser":
+		_save_reported_attempt(checkout, payment_id, error)
+	else:
+		_save_attempts(checkout, data, calls)
 	if payment_id and source == "status_api" and outcome != "mismatch":
 		data["razorpay_payment_id"] = payment_id
 	checked_at = now_datetime().isoformat()
@@ -507,3 +598,89 @@ def _record(
 		{"data": frappe.as_json(data), "status": status, "output": output},
 		update_modified=False,
 	)
+
+
+def _save_attempts(checkout, data, calls):
+	"""Keep one attempt row per payment Razorpay returned for this order, including failures."""
+	for call in calls:
+		response = call.get("response")
+		if not isinstance(response, dict):
+			continue
+		for payment in response["items"] if "items" in response else [response]:
+			if (
+				isinstance(payment, dict)
+				and _is_payment_id(payment.get("id"))
+				and payment.get("order_id") == data.get("order_id")
+			):
+				_save_attempt(checkout, data, payment)
+
+
+def _save_attempt(checkout, data, payment):
+	values = {
+		"status": ATTEMPT_STATUSES.get(payment.get("status"), "Created"),
+		"amount": from_minor_units(payment.get("amount"), payment.get("currency")),
+		"currency": payment.get("currency"),
+		"method": payment.get("method"),
+		"attempted_at": _from_timestamp(payment.get("created_at")),
+		"last_checked": now_datetime(),
+		**_attempt_errors({key: payment.get(f"error_{key}") for key in ATTEMPT_ERROR_FIELDS}),
+	}
+	if _attempt_exists(payment["id"]):
+		# Razorpay confirmed this payment belongs to the order, so the server's binding wins.
+		frappe.db.set_value(ATTEMPT, payment["id"], {**_attempt_binding(checkout, data), **values})
+	else:
+		_insert_attempt(checkout, data, payment["id"], values)
+
+
+def _save_reported_attempt(checkout, payment_id, error):
+	"""Add a browser-reported error to this checkout's row that Razorpay's data created.
+
+	The report is unsigned, so it never creates a row: rows come only from Razorpay. It only
+	fills error fields Razorpay left empty.
+	"""
+	errors = _attempt_errors(error or {})
+	if not payment_id or not errors:
+		return
+	current = frappe.db.get_value(
+		ATTEMPT, payment_id, ["integration_request", *errors], as_dict=True, for_update=True
+	)
+	if not current or current.integration_request != checkout:
+		return
+	missing = {field: value for field, value in errors.items() if not current.get(field)}
+	if missing:
+		frappe.db.set_value(ATTEMPT, payment_id, missing)
+
+
+def _attempt_exists(payment_id):
+	# A locking read sees rows another verifier committed while this request waited for the order lock.
+	return bool(frappe.db.get_value(ATTEMPT, payment_id, "name", for_update=True))
+
+
+def _attempt_binding(checkout, data):
+	return {
+		"order_id": data.get("order_id"),
+		"integration_request": checkout,
+		"reference_doctype": data.get("reference_doctype"),
+		"reference_docname": data.get("reference_docname"),
+	}
+
+
+def _insert_attempt(checkout, data, payment_id, values):
+	# Guest callbacks write these rows; the verifier's row lock serializes them per order.
+	frappe.get_doc(
+		{"doctype": ATTEMPT, "payment_id": payment_id, **_attempt_binding(checkout, data), **values}
+	).insert(ignore_permissions=True)
+
+
+def _attempt_errors(error):
+	return {
+		f"error_{key}": str(error[key])[:CLIENT_ERROR_MAX_LENGTH]
+		for key in ATTEMPT_ERROR_FIELDS
+		if error.get(key) not in (None, "")
+	}
+
+
+def _from_timestamp(value):
+	if not isinstance(value, int) or isinstance(value, bool):
+		return now_datetime()
+	return convert_utc_to_system_timezone(datetime.fromtimestamp(value, UTC)).replace(tzinfo=None)
