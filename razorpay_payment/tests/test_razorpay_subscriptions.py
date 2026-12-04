@@ -4,16 +4,19 @@
 # Unit tests for Razorpay subscription reconciliation (no live API calls).
 
 import json
+from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from payment_core.tests.gateway_account_utils import make_gateway_account
 
 from razorpay_payment.gateway.reconciliation import (
 	_find_linked_subscription,
 	route_event,
 	sweep_pending,
 )
+from razorpay_payment.gateway.subscriptions import get_plan_payment_gateway, sync_razorpay_plan
 
 
 def _build_subscription_event(
@@ -58,6 +61,12 @@ def _build_subscription_event(
 			},
 		},
 	}
+
+
+ERPNEXT_INSTALLED = "erpnext" in frappe.get_installed_apps()
+
+if ERPNEXT_INSTALLED:
+	from erpnext.tests.utils import BootStrapTestData
 
 
 class TestRazorpaySubscriptions(FrappeTestCase):
@@ -249,3 +258,49 @@ class TestRazorpaySubscriptions(FrappeTestCase):
 
 		mark.assert_called_once()
 		self.assertIn("sweep attempt 1", mark.call_args[0][1])
+
+
+@skipUnless(ERPNEXT_INSTALLED, "Subscription Plan and gateway accounts ship with ERPNext")
+class TestPlanPaymentGateway(FrappeTestCase):
+	"""A Subscription Plan's `payment_gateway` holds the Payment Gateway on ERPNext
+	develop and a Payment Gateway Account row on version-16."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		# a new CI site has no company to hold the gateway account
+		if not frappe.db.get_value("Company", {}):
+			BootStrapTestData()
+		cls.company = frappe.db.get_value("Company", {}, "name")
+		abbr = frappe.db.get_value("Company", cls.company, "abbr")
+		cls.cash = f"Cash - {abbr}"
+
+	def _gateway(self):
+		gateway = f"_Test Razorpay Plan {frappe.generate_hash(length=6)}"
+		frappe.get_doc({"doctype": "Payment Gateway", "gateway": gateway}).insert()
+		account_row = make_gateway_account(gateway, self.company, self.cash)
+		# set after the account: saving the gateway would validate this dynamic link,
+		# and no real Razorpay Settings is needed
+		frappe.db.set_value(
+			"Payment Gateway",
+			gateway,
+			{"gateway_settings": "Razorpay Settings", "gateway_controller": "_Test Razorpay Account"},
+		)
+		return gateway, account_row
+
+	def test_plan_gateway_resolves_on_either_layout(self):
+		gateway, account_row = self._gateway()
+		self.assertEqual(get_plan_payment_gateway(gateway), gateway)
+		self.assertEqual(get_plan_payment_gateway(account_row), gateway)
+		self.assertIsNone(get_plan_payment_gateway("_Test missing account"))
+		self.assertIsNone(get_plan_payment_gateway(None))
+
+	def test_plan_sync_finds_the_razorpay_settings(self):
+		gateway, _account_row = self._gateway()
+		# no cost, so the sync stops right after resolving the settings
+		plan = frappe._dict(price_determination="Fixed Rate", payment_gateway=gateway, cost=0)
+		with patch(
+			"razorpay_payment.gateway.subscriptions.frappe.get_doc", return_value=frappe._dict()
+		) as get_doc:
+			sync_razorpay_plan(plan)
+		get_doc.assert_called_once_with("Razorpay Settings", "_Test Razorpay Account")
