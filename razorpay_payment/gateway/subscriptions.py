@@ -10,6 +10,7 @@ import frappe
 from frappe import _
 from frappe.integrations.utils import create_request_log, make_get_request, make_post_request
 from frappe.utils import cint, flt, get_url
+from payment_core.gateway_accounts import get_gateway_account
 from payment_core.utils import erpnext_app_import_guard
 
 from razorpay_payment.gateway.client import get_razorpay_auth, to_minor_units
@@ -221,6 +222,20 @@ def _resolve_plan_id(details, settings):
 # ── Plan sync (doc_event on Subscription Plan.on_update) ──
 
 
+def get_plan_payment_gateway(plan_gateway):
+	"""The Payment Gateway a Subscription Plan's `payment_gateway` points to.
+
+	ERPNext develop links the Payment Gateway itself; version-16 links a
+	Payment Gateway Account row, which belongs to a gateway.
+	"""
+	if not plan_gateway:
+		return None
+	if frappe.db.exists("Payment Gateway", plan_gateway):
+		return plan_gateway
+	account = get_gateway_account(name=plan_gateway)
+	return account.gateway if account else None
+
+
 def sync_razorpay_plan(doc, method=None):
 	"""Create or update the Razorpay plan when a Razorpay-gated Subscription Plan is saved.
 
@@ -232,7 +247,7 @@ def sync_razorpay_plan(doc, method=None):
 	if doc.price_determination not in ("Fixed Rate", "Monthly Rate", "Based On Price List"):
 		return
 
-	pg = frappe.db.get_value("Payment Gateway Account", doc.payment_gateway, "payment_gateway")
+	pg = get_plan_payment_gateway(doc.payment_gateway)
 	gw = (
 		frappe.db.get_value("Payment Gateway", pg, ["gateway_settings", "gateway_controller"], as_dict=True)
 		if pg
