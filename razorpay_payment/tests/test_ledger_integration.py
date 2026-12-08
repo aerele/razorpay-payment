@@ -18,7 +18,7 @@ from frappe.tests.utils import FrappeTestCase
 from razorpay.errors import BadRequestError
 
 from razorpay_payment.gateway import ledger, reconciliation, webhooks
-from razorpay_payment.patches.migrate_webhook_log import execute as migrate_webhook_log
+from razorpay_payment.patches.migrate_webhook_log import _migrate_row
 from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings import (
 	RazorpaySettings,
 	capture_payment,
@@ -574,19 +574,18 @@ class TestWebhookLog(FrappeTestCase):
 		statuses = {"Failed": "Failed", "Ignored": "Ignored", "Processed": "Processed"}
 		for old_status, expected in statuses.items():
 			event_id = f"evt_migrate_{old_status.lower()}_{frappe.generate_hash(length=8)}"
-			frappe.get_doc(
-				{
-					"doctype": "Razorpay Webhook Log",
-					"razorpay_event_id": event_id,
-					"event_type": "payment.captured",
-					"status": old_status,
-					"payload": "{}",
-					"error": "legacy error",
-					"retry_count": 2,
-				}
-			).insert(ignore_permissions=True)
-
-			migrate_webhook_log()
+			_migrate_row(
+				frappe._dict(
+					name=f"RWL-{old_status}",
+					razorpay_event_id=event_id,
+					event_type="payment.captured",
+					razorpay_payment_id=None,
+					status=old_status,
+					payload="{}",
+					error="legacy error",
+					retry_count=2,
+				)
+			)
 
 			migrated = frappe.db.get_value(
 				"Payment Webhook Log",
