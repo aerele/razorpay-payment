@@ -11,7 +11,7 @@
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 
 from razorpay_payment.gateway.settlement import settle_payment_request
 from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings import RazorpaySettings
@@ -34,7 +34,7 @@ def _build_pr(outstanding=1000, status="Requested"):
 	return pr
 
 
-class TestRazorpaySettlement(FrappeTestCase):
+class TestRazorpaySettlement(IntegrationTestCase):
 	def test_settle_delegates_to_payment_core_builder(self):
 		settings = _build_settings()
 		pr = _build_pr(outstanding=500)

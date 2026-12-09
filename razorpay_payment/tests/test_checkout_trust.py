@@ -12,7 +12,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 
 from razorpay_payment.gateway import ledger, reconciliation
 from razorpay_payment.gateway.references import merge_checkout_params
@@ -62,7 +62,7 @@ def _payment_entity(order_id="order_STORED", amount=10000, status="captured"):
 	return {"id": "pay_T1", "status": status, "order_id": order_id, "amount": amount, "currency": "INR"}
 
 
-class TestCheckoutBinding(FrappeTestCase):
+class TestCheckoutBinding(IntegrationTestCase):
 	def setUp(self):
 		# the web request handler sets this flag when an Integration Request
 		# is created; authorize_payment reads it for the response status

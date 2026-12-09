@@ -8,7 +8,7 @@ from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 from payment_core.tests.gateway_account_utils import make_gateway_account
 
 from razorpay_payment.gateway.reconciliation import (
@@ -69,7 +69,7 @@ if ERPNEXT_INSTALLED:
 	from erpnext.tests.utils import BootStrapTestData
 
 
-class TestRazorpaySubscriptions(FrappeTestCase):
+class TestRazorpaySubscriptions(IntegrationTestCase):
 	def test_subscription_charged_settles_sales_invoice(self):
 		"""subscription.charged creates a PE against the period SI."""
 		settings = MagicMock(name="RS")
@@ -261,7 +261,7 @@ class TestRazorpaySubscriptions(FrappeTestCase):
 
 
 @skipUnless(ERPNEXT_INSTALLED, "Subscription Plan and gateway accounts ship with ERPNext")
-class TestPlanPaymentGateway(FrappeTestCase):
+class TestPlanPaymentGateway(IntegrationTestCase):
 	"""A Subscription Plan's `payment_gateway` holds the Payment Gateway on ERPNext
 	develop and a Payment Gateway Account row on version-16."""
 
