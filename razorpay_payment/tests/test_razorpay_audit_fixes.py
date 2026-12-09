@@ -11,7 +11,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 
 from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings import (
 	capture_payment,
@@ -28,7 +28,7 @@ def _hmac(secret, body):
 	return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
-class TestWebhookSignatureAuth(FrappeTestCase):
+class TestWebhookSignatureAuth(IntegrationTestCase):
 	"""C1/C6/C8/I8: razorpay_subscription_callback is gated on signature verification."""
 
 	def test_verify_callback_signature_false_without_secret(self):
@@ -92,7 +92,7 @@ class TestWebhookSignatureAuth(FrappeTestCase):
 		self.assertNotIn("frappe.db.commit", src)
 
 
-class TestGuestEndpointGuards(FrappeTestCase):
+class TestGuestEndpointGuards(IntegrationTestCase):
 	"""C2-C5, C7: guest endpoints have inline permission guards for authenticated callers."""
 
 	def test_get_api_key_calls_has_permission_when_authenticated(self):
@@ -198,7 +198,7 @@ class TestGuestEndpointGuards(FrappeTestCase):
 		hp.assert_called_once_with("Payment Request", "read", "PR-1", throw=True)
 
 
-class TestCapturePaymentScheduler(FrappeTestCase):
+class TestCapturePaymentScheduler(IntegrationTestCase):
 	"""W1/W4/W5: capture_payment is guarded, batched, and never raises."""
 
 	def test_capture_payment_loads_controller_once_outside_loop(self):
@@ -222,6 +222,8 @@ class TestCapturePaymentScheduler(FrappeTestCase):
 
 	def test_capture_payment_logs_and_returns_on_load_failure(self):
 		"""W5: a get_all failure logs and returns, never raises."""
+		# load the controller first: the get_all patch below is global and would break loading it
+		frappe.get_doc("Razorpay Settings")
 		with (
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.count",
@@ -327,7 +329,7 @@ class TestCapturePaymentScheduler(FrappeTestCase):
 			self.assertIn(name, criterion)
 
 
-class TestTestCredentialsButton(FrappeTestCase):
+class TestTestCredentialsButton(IntegrationTestCase):
 	"""I10: validate() no longer fires HTTP; test_credentials does, on demand."""
 
 	def test_validate_does_not_call_credential_check(self):
@@ -383,7 +385,7 @@ class TestTestCredentialsButton(FrappeTestCase):
 		vrc.assert_not_called()
 
 
-class TestConvertRupeeToPaisaRemoved(FrappeTestCase):
+class TestConvertRupeeToPaisaRemoved(IntegrationTestCase):
 	"""I6/I11: convert_rupee_to_paisa and frappe.conf.converted_rupee_to_paisa are gone."""
 
 	def test_convert_rupee_to_paisa_function_deleted(self):
@@ -404,7 +406,7 @@ class TestConvertRupeeToPaisaRemoved(FrappeTestCase):
 		self.assertNotIn("convert_rupee_to_paisa", src)
 
 
-class TestMakePaymentCheckout(FrappeTestCase):
+class TestMakePaymentCheckout(IntegrationTestCase):
 	"""C7/I12: make_payment guards the reference and has no manual db.commit()."""
 
 	def test_make_payment_calls_guard_payment_reference(self):

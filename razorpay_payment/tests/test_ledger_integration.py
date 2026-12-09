@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, call, patch
 
 import frappe
 from frappe.desk.doctype.todo.todo import ToDo
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 from razorpay.errors import BadRequestError
 
 from razorpay_payment.gateway import ledger, reconciliation, webhooks
@@ -111,7 +111,7 @@ def order_for_transaction(transaction_name):
 
 
 @skipUnless(LEDGER_INSTALLED, "ledger integration needs the shared Payment Transaction")
-class TestLedgerCheckout(FrappeTestCase):
+class TestLedgerCheckout(IntegrationTestCase):
 	def test_checkout_syncs_order_and_initiates_transaction(self):
 		settings = RazorpaySettings({"doctype": "Razorpay Settings"})
 		with (
@@ -197,7 +197,7 @@ class TestLedgerCheckout(FrappeTestCase):
 
 
 @skipUnless(LEDGER_INSTALLED, "ledger integration needs the shared Payment Transaction")
-class TestLedgerCompletion(FrappeTestCase):
+class TestLedgerCompletion(IntegrationTestCase):
 	def setUp(self):
 		# the web request handler sets this flag when an Integration Request
 		# is created; authorize_payment reads it for the response status
@@ -529,7 +529,7 @@ class TestLedgerCompletion(FrappeTestCase):
 
 
 @skipUnless(LEDGER_INSTALLED, "ledger integration needs the shared Payment Transaction")
-class TestWebhookLog(FrappeTestCase):
+class TestWebhookLog(IntegrationTestCase):
 	def test_handle_event_dedupes_on_the_shared_log(self):
 		event = captured_event(make_transaction(status="Initiated"))
 		with patch.object(reconciliation, "route_event", return_value={"status_label": "Processed"}):

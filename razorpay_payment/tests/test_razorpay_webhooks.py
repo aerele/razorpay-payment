@@ -11,7 +11,7 @@ from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 from payment_core.webhooks import DUPLICATE
 
 from razorpay_payment.gateway.reconciliation import route_event, sweep_pending
@@ -66,7 +66,7 @@ def _mock_order(reference_doctype="Payment Request", reference_docname="PR-001",
 	}
 
 
-class TestRazorpayWebhooks(FrappeTestCase):
+class TestRazorpayWebhooks(IntegrationTestCase):
 	@skipUnless(ERPNext_INSTALLED, "scheduled Payment Request settlement needs ERPNext")
 	def test_authorized_callback_settles_payment_request_after_scheduled_capture(self):
 		payment_request = frappe.get_doc(

@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _dict
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 from frappe.utils import get_system_timezone
 from payment_core.payment_status import resolve_status, verify_params
 
@@ -195,7 +195,7 @@ class TestPaymentStatusProvider(CollectNowTestCase):
 		)
 
 
-class TestAttemptRecord(FrappeTestCase):
+class TestAttemptRecord(IntegrationTestCase):
 	def test_a_guest_callback_inserts_a_real_attempt(self):
 		reference = frappe.get_doc({"doctype": "Note", "title": frappe.generate_hash(length=8)}).insert()
 		checkout = (
