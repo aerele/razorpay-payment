@@ -21,6 +21,7 @@ from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings impor
 	capture_payment,
 	order_payment_success,
 )
+from razorpay_payment.tests.utils import make_account
 
 ERPNext_INSTALLED = frappe.db.table_exists("Payment Entry")
 
@@ -69,6 +70,7 @@ def _mock_order(reference_doctype="Payment Request", reference_docname="PR-001",
 class TestRazorpayWebhooks(IntegrationTestCase):
 	@skipUnless(ERPNext_INSTALLED, "scheduled Payment Request settlement needs ERPNext")
 	def test_authorized_callback_settles_payment_request_after_scheduled_capture(self):
+		make_account()
 		payment_request = frappe.get_doc(
 			{
 				"doctype": "Payment Request",
@@ -138,17 +140,17 @@ class TestRazorpayWebhooks(IntegrationTestCase):
 	def test_construct_event_rejects_bad_signature(self):
 		"""A bad/absent signature must return None before any handler runs."""
 		with (
-			patch("razorpay_payment.gateway.webhooks.get_webhook_secret", return_value="secret"),
+			patch("razorpay_payment.gateway.webhooks.get_webhook_secrets", return_value=[("A", "secret")]),
 			patch("razorpay_payment.gateway.webhooks.verify_webhook_signature", return_value=False),
 		):
 			result = construct_event(b"{}", "bad_sig")
-		self.assertIsNone(result)
+		self.assertEqual(result, (None, None))
 
 	def test_construct_event_rejects_missing_secret(self):
 		"""A missing webhook secret must return None (fail-closed)."""
-		with patch("razorpay_payment.gateway.webhooks.get_webhook_secret", return_value=None):
+		with patch("razorpay_payment.gateway.webhooks.get_webhook_secrets", return_value=[]):
 			result = construct_event(b"{}", "sig")
-		self.assertIsNone(result)
+		self.assertEqual(result, (None, None))
 
 	def test_handle_event_duplicate(self):
 		"""A re-delivered event with non-Failed prior status is a duplicate."""

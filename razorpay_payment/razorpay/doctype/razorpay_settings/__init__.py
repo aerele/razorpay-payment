@@ -6,6 +6,7 @@
 
 import frappe
 
+from razorpay_payment.gateway.accounts import get_account
 from razorpay_payment.gateway.webhooks import construct_event, handle_event
 
 
@@ -14,8 +15,8 @@ def webhooks():
 	"""Razorpay webhook receiver.
 
 	Authorization is the X-Razorpay-Signature header (HMAC-SHA256 over the raw
-	body, keyed with the webhook_secret). No Frappe role check applies — the
-	caller is Razorpay's servers, not a user. Reject with 400 before any DB write.
+	body, keyed with an account's webhook_secret). No Frappe role check applies —
+	the caller is Razorpay's servers, not a user. Reject with 400 before any DB write.
 	"""
 	r = frappe.request
 	if not r:
@@ -26,12 +27,12 @@ def webhooks():
 	# the dedupe key
 	event_id = frappe.get_request_header("X-Razorpay-Event-ID")
 
-	event = construct_event(raw_body, signature)
+	event, account = construct_event(raw_body, signature)
 	if event is None:
 		frappe.local.response["http_status_code"] = 400
 		return {"status": "invalid signature"}
 
-	settings = frappe.get_doc("Razorpay Settings")
+	settings = get_account(account)
 	original_user = frappe.session.user
 	try:
 		frappe.set_user("Administrator")  # nosemgrep

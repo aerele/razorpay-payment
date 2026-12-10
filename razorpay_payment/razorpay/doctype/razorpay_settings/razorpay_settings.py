@@ -86,7 +86,7 @@ from payment_core.utils import (
 from payment_core.webhooks import mark_failed, mark_processed
 from razorpay.errors import BadRequestError
 
-from razorpay_payment.gateway import collect_now, ledger, reconciliation, settlement
+from razorpay_payment.gateway import accounts, collect_now, ledger, reconciliation, settlement
 from razorpay_payment.gateway.client import (
 	from_minor_units,
 	get_razorpay_auth,
@@ -105,11 +105,11 @@ from razorpay_payment.gateway.references import (
 	success_redirect,
 )
 from razorpay_payment.gateway.subscriptions import create_razorpay_subscription
-from razorpay_payment.gateway.webhooks import clear_webhook_secret_cache, get_webhook_secret
 
 REFUND_RECEIPT_MAX_LENGTH = 40
 REFUND_PAGE_SIZE = 100
 SETTLEMENT_CLAIM_TTL_SECONDS = 10 * 60
+WEBHOOK_PATH = "/api/method/razorpay_payment.razorpay.doctype.razorpay_settings.webhooks"
 
 
 def _refund_receipt(idempotency_key):
@@ -296,31 +296,75 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 	def validate(self):
 		if cint(self.get(collect_now.EMBEDDED_SETTING)) and not cint(self.get(collect_now.POLICY)):
 			frappe.throw(_("Embedded Checkout requires Status API Verification."))
-		# Link Payment Gateway to this controller (needed by plan sync).
-		create_payment_gateway("Razorpay", settings="Razorpay Settings", controller=self.name)
-		# Backfill link on pre-existing gateways created without it.
+		if not self.payment_gateway:
+			self.payment_gateway = self.get_new_gateway_name()
+		self.validate_company_account()
+		self.validate_webhook_secret()
+		# every account shares this URL; the webhook secret tells the accounts apart
+		self.webhook_endpoint = get_url(WEBHOOK_PATH)
+
+	def on_update(self):
+		create_payment_gateway(self.payment_gateway, settings="Razorpay Settings", controller=self.name)
+		# a gateway row created before this account (or by the old single settings) points elsewhere
 		if frappe.db.has_column("Payment Gateway", "gateway_settings"):
-			existing = frappe.db.get_value(
-				"Payment Gateway", "Razorpay", ["gateway_settings", "gateway_controller"], as_dict=True
+			linked = frappe.db.get_value(
+				"Payment Gateway",
+				self.payment_gateway,
+				["gateway_settings", "gateway_controller"],
+				as_dict=True,
 			)
-			if existing and (not existing.gateway_settings or not existing.gateway_controller):
+			if linked and (linked.gateway_settings, linked.gateway_controller) != (self.doctype, self.name):
 				frappe.db.set_value(
 					"Payment Gateway",
-					"Razorpay",
-					{"gateway_settings": "Razorpay Settings", "gateway_controller": self.name},
+					self.payment_gateway,
+					{"gateway_settings": self.doctype, "gateway_controller": self.name},
 					update_modified=False,
 				)
-		call_hook_method("payment_gateway_enabled", gateway="Razorpay")
-		self.set_webhook_endpoint()
+		if self.get("collection_company"):
+			accounts.ensure_gateway_account(
+				self.payment_gateway, self.collection_company, self.payment_account
+			)
+		else:
+			# ERPNext's hook adds a gateway account in the default company
+			call_hook_method("payment_gateway_enabled", gateway=self.payment_gateway)
+		accounts.clear_cache()
 
-	def set_webhook_endpoint(self):
-		"""Show the admin which URL to register as a Razorpay webhook endpoint."""
+	def get_new_gateway_name(self):
+		"""The first account takes the ``Razorpay`` gateway; later ones get their own."""
+		if frappe.db.exists(self.doctype, {"payment_gateway": accounts.DEFAULT_GATEWAY}):
+			return f"{accounts.DEFAULT_GATEWAY}-{self.gateway_name}"
+		return accounts.DEFAULT_GATEWAY
 
-		endpoint = get_url("/api/method/razorpay_payment.razorpay.doctype.razorpay_settings.webhooks")
-		if self.webhook_endpoint != endpoint:
-			self.db_set("webhook_endpoint", endpoint, update_modified=False)
+	def validate_company_account(self):
+		company, account = self.get(accounts.COMPANY_FIELD), self.get("payment_account")
+		# a required field: skipped like the others when clearing credentials
+		if not company and not self.flags.ignore_mandatory and accounts.company_required():
+			frappe.throw(
+				_("Set the Company this account collects for: the site has more than one company."),
+				title=_("Company Account"),
+			)
+		if bool(company) != bool(account):
+			frappe.throw(_("Set both Company and Payment Account, or neither."), title=_("Company Account"))
+		if not account:
+			return
+		row = frappe.db.get_value("Account", account, ["company", "is_group"], as_dict=True)
+		if not row or row.company != company or row.is_group:
+			frappe.throw(
+				_("Payment Account {0} must be a ledger of {1}.").format(account, company),
+				title=_("Company Account"),
+			)
 
-		clear_webhook_secret_cache()
+	def validate_webhook_secret(self):
+		"""Each account needs its own secret: the secret picks the account for a webhook."""
+		secret = self.webhook_secret
+		if not secret or self.is_dummy_password(secret):
+			return
+		for account, other in accounts.get_webhook_secrets():
+			if account != self.name and other == secret:
+				frappe.throw(
+					_("Razorpay account {0} already uses this Webhook Secret.").format(account),
+					title=_("Webhook Secret"),
+				)
 
 	@frappe.whitelist()
 	def test_credentials(self):
@@ -451,6 +495,8 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		return kwargs
 
 	def get_payment_url(self, **kwargs):
+		# every later step of this checkout loads this account
+		kwargs[accounts.ACCOUNT_KEY] = self.name
 		reference_doctype = kwargs.get("reference_doctype")
 		reference_docname = kwargs.get("reference_docname")
 		if reference_doctype and reference_docname:
@@ -874,7 +920,7 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		Consumers must not match get_health_warnings() text — it is
 		translated. This reports the signing-secret fact directly.
 		"""
-		return bool(get_webhook_secret())
+		return bool(self.get_password(fieldname="webhook_secret", raise_exception=False))
 
 	def get_health_warnings(self):
 		"""Setup gaps that would destabilise settlement in production."""
@@ -1028,7 +1074,7 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		return refund.get("id")
 
 	def on_trash(self):
-		clear_webhook_secret_cache()
+		accounts.clear_cache()
 
 	def verify_checkout_signature(self, data, settings):
 		"""Verify the Checkout success signature before settling anything.
@@ -1153,9 +1199,6 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 
 	Note: Attempting to capture a payment whose status is not authorized will produce an error.
 	"""
-	# Load the controller once for the whole batch; per-row state is reset below.
-	controller = frappe.get_doc("Razorpay Settings")
-
 	# Never let a scheduled task raise: a failure here would crash the scheduler
 	# worker. Log and bail; the next scheduled run retries the same rows.
 	try:
@@ -1177,6 +1220,8 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 
 	captured = []
 	failed = []
+	# one controller per account for the whole batch; per-row state is reset below
+	controllers = {}
 	for row in rows:
 		# Isolate each row in a savepoint so a failing capture rolls back only
 		# its own partial writes; the scheduler commits the whole batch at end.
@@ -1187,6 +1232,10 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 			if data.get(collect_now.POLICY):
 				frappe.db.release_savepoint("razorpay_capture_row")
 				continue
+			account = data.get(accounts.ACCOUNT_KEY)
+			if account not in controllers:
+				controllers[account] = accounts.get_checkout_account(data)
+			controller = controllers[account]
 			if is_sandbox:
 				resp = sanbox_response
 			else:
@@ -1259,7 +1308,9 @@ def get_api_key():
 	# key client-side, so the gate is the user being a Guest.
 	if frappe.session.user != "Guest":
 		frappe.has_permission("Razorpay Settings", "read", throw=True)
-	return frappe.db.get_single_value("Razorpay Settings", "api_key")
+	# this legacy flow has no checkout to bind, so it uses the default account
+	account = accounts.get_default_account_name()
+	return frappe.db.get_value("Razorpay Settings", account, "api_key") if account else None
 
 
 @frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
@@ -1292,9 +1343,6 @@ def order_payment_success(integration_request: str, params: str):
 		frappe.has_permission("Integration Request", "read", integration_request, throw=True)
 	params = json.loads(params)
 	integration = frappe.get_doc("Integration Request", integration_request)
-	controller = frappe.get_doc("Razorpay Settings")
-	controller.integration_request = integration
-	controller._settlement_claimed = False
 
 	# Fail closed: only Razorpay Integration Requests with a provider binding
 	if integration.integration_request_service != "Razorpay":
@@ -1302,6 +1350,10 @@ def order_payment_success(integration_request: str, params: str):
 	stored = json.loads(integration.data)
 	if not (stored.get("order_id") or stored.get("subscription_id")):
 		frappe.throw(_("Invalid payment token."), frappe.ValidationError)
+
+	controller = accounts.get_checkout_account(stored)
+	controller.integration_request = integration
+	controller._settlement_claimed = False
 
 	if stored.get(collect_now.POLICY):
 		return collect_now.handle_callback(controller, integration.name, stored, params)
@@ -1351,7 +1403,8 @@ def razorpay_subscription_callback():
 	raw_body = frappe.request.get_data()
 	signature = frappe.get_request_header("X-Razorpay-Signature")
 
-	if not verify_callback_signature(raw_body, signature):
+	account = verify_callback_signature(raw_body, signature)
+	if not account:
 		# Bad/absent signature — tell Razorpay to stop, do not process.
 		frappe.local.response["http_status_code"] = 400
 		return {"status": "invalid signature"}
@@ -1362,7 +1415,7 @@ def razorpay_subscription_callback():
 	try:
 		frappe.set_user("Administrator")  # nosemgrep
 		frappe.has_permission("Razorpay Settings", "read", throw=True)
-		_record_subscription_notification()
+		_record_subscription_notification(account)
 	except frappe.InvalidStatusError:
 		pass
 	except Exception as e:
@@ -1371,7 +1424,7 @@ def razorpay_subscription_callback():
 		frappe.set_user(original_user)  # nosemgrep
 
 
-def _record_subscription_notification():
+def _record_subscription_notification(account=None):
 	"""Persist the verified webhook payload + enqueue async handling.
 
 	Lives outside the ``allow_guest`` endpoint so the write is gated behind
@@ -1379,8 +1432,9 @@ def _record_subscription_notification():
 	Administrator, so no ``ignore_permissions`` is needed.
 	"""
 	data = frappe.local.form_dict
-	validate_payment_callback(data)
-	data.update({"payment_gateway": "Razorpay"})
+	controller = accounts.get_account(account)
+	validate_payment_callback(data, controller.name)
+	data.update({"payment_gateway": controller.payment_gateway})
 
 	doc = frappe.get_doc(
 		{
@@ -1402,22 +1456,22 @@ def _record_subscription_notification():
 
 
 def verify_callback_signature(raw_body, signature):
-	"""Verify the X-Razorpay-Signature header against the raw webhook body.
+	"""The account whose Webhook Secret signed the raw webhook body, else None.
 
-	Returns False when no Webhook Secret is configured (so the endpoint fails
-	closed rather than silently accepting unsigned traffic) or when the
-	signature does not match.
+	None also when no account has a Webhook Secret, so the endpoint fails
+	closed rather than silently accepting unsigned traffic.
 	"""
+	return next(
+		(
+			account
+			for account, secret in accounts.get_webhook_secrets()
+			if verify_webhook_signature(raw_body, signature, secret)
+		),
+		None,
+	)
 
-	# webhook_secret is a Password field, so decrypt it through the controller.
-	controller = frappe.get_doc("Razorpay Settings")
-	secret = controller.get_password(fieldname="webhook_secret", raise_exception=False)
-	if not secret:
-		return False
-	return verify_webhook_signature(raw_body, signature, secret)
 
-
-def validate_payment_callback(data):
+def validate_payment_callback(data, account=None):
 	def _throw():
 		frappe.throw(_("Invalid Subscription"), exc=frappe.InvalidStatusError)
 
@@ -1426,9 +1480,7 @@ def validate_payment_callback(data):
 	if not (subscription_id):
 		_throw()
 
-	controller = frappe.get_doc("Razorpay Settings")
-
-	settings = controller.get_settings(data)
+	settings = accounts.get_account(account).get_settings(data)
 
 	resp = make_get_request(
 		f"https://api.razorpay.com/v1/subscriptions/{subscription_id}",

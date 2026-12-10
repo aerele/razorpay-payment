@@ -26,6 +26,12 @@ def after_install():
 		frappe.log_error(frappe.get_traceback(), "Razorpay after_install failed")
 
 
+def after_app_install(app_name):
+	"""ERPNext installed after this app: add the custom fields its install skipped."""
+	if app_name == "erpnext":
+		after_install()
+
+
 def before_uninstall():
 	if "erpnext" not in frappe.get_installed_apps():
 		return

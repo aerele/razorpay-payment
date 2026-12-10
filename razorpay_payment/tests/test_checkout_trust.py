@@ -22,6 +22,7 @@ from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings impor
 	order_payment_success,
 )
 from razorpay_payment.templates.pages.razorpay_checkout import make_payment
+from razorpay_payment.tests.utils import make_account
 
 MODULE = "razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings"
 
@@ -67,6 +68,8 @@ class TestCheckoutBinding(IntegrationTestCase):
 		# the web request handler sets this flag when an Integration Request
 		# is created; authorize_payment reads it for the response status
 		frappe.flags.integration_request = frappe._dict(status_code=200)
+		# checkouts without a recorded account use the default one
+		make_account()
 
 	def tearDown(self):
 		frappe.flags.integration_request = None
@@ -336,7 +339,7 @@ class TestCheckoutBinding(IntegrationTestCase):
 	def test_order_receipt_is_the_document_name(self):
 		"""The order sent to Razorpay carries the document name as its
 		receipt, and never a None receipt (Razorpay may reject it)."""
-		settings = frappe.get_doc("Razorpay Settings")
+		settings = make_account()
 		sent = {}
 
 		def capture_post(url, **kwargs):

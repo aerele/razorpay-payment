@@ -9,6 +9,7 @@ from frappe.integrations.utils import make_get_request, make_post_request
 from frappe.utils import add_to_date, convert_utc_to_system_timezone, get_datetime, now_datetime
 from payment_core.payment_status import get_payment_status_url
 
+from razorpay_payment.gateway.accounts import belongs_to, get_checkout_account
 from razorpay_payment.gateway.client import from_minor_units, verify_payment_signature
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
 
@@ -63,6 +64,8 @@ ATTEMPT_STATUSES = {
 ATTEMPT_ERROR_FIELDS = ("code", "description", "reason", "source", "step")
 # Integration Request status -> payment_core status-page state; anything else is still pending.
 STATUS_PAGE_STATES = {"Completed": "success", "Failed": "failed", "Cancelled": "not_applied"}
+# verify_and_settle result for a checkout made on another Razorpay account
+OTHER_ACCOUNT = "other_account"
 
 
 def find_checkout(order_id):
@@ -88,7 +91,7 @@ def handle_callback(settings, checkout, data, params):
 		return {"redirect_to": "/payment-failed", "status": 401}
 
 	result = verify_and_settle(settings, checkout, payment_id=payment_id)
-	if result == "invalid":
+	if result in ("invalid", OTHER_ACCOUNT):
 		return {"redirect_to": "/payment-failed", "status": 400}
 	# The status page reads the saved status, so the payer sees what the database records.
 	return {"redirect_to": result_url(checkout), "status": 400 if result == "failed" else 200}
@@ -187,6 +190,8 @@ def verify_and_settle(settings, checkout, payment_id=None, *, allow_capture=Fals
 	data = frappe.parse_json(row.data)
 	if not data.get(POLICY) or data.get("reference_doctype") != "Payment Request":
 		return "invalid"
+	if not belongs_to(data, settings):
+		return OTHER_ACCOUNT
 	if row.status == "Completed":
 		return "completed" if not payment_id or payment_id == data.get("razorpay_payment_id") else "invalid"
 	if row.status == "Cancelled" or not data.get("order_id"):
@@ -378,7 +383,8 @@ def _retry_since(now):
 
 
 def retry_checkout(checkout):
-	settings = frappe.get_cached_doc("Razorpay Settings")
+	data = frappe.parse_json(frappe.db.get_value("Integration Request", checkout, "data") or "{}")
+	settings = get_checkout_account(data)
 	if verify_and_settle(settings, checkout, allow_capture=True) != "pending":
 		return
 	creation = frappe.db.get_value("Integration Request", checkout, "creation")

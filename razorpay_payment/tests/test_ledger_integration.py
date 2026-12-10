@@ -24,6 +24,7 @@ from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings impor
 	capture_payment,
 	order_payment_success,
 )
+from razorpay_payment.tests.utils import make_account
 
 LEDGER_INSTALLED = frappe.db.table_exists("Payment Transaction")
 
@@ -203,6 +204,8 @@ class TestLedgerCompletion(IntegrationTestCase):
 		# is created; authorize_payment reads it for the response status
 		frappe.flags.integration_request = frappe._dict(status_code=200)
 		super().setUp()
+		# checkouts without a recorded account use the default one
+		make_account()
 
 	def tearDown(self):
 		frappe.flags.integration_request = None
@@ -275,7 +278,7 @@ class TestLedgerCompletion(IntegrationTestCase):
 		transaction = make_transaction(status="Initiated", provider_transaction_id="order_T7")
 		# the real Single doc: reconcile reads its credentials before the
 		# (patched) HTTP lookup
-		settings = frappe.get_doc("Razorpay Settings")
+		settings = make_account()
 
 		with (
 			patch(
@@ -362,7 +365,7 @@ class TestLedgerCompletion(IntegrationTestCase):
 
 	def test_reconcile_rejects_a_payment_for_a_different_amount(self):
 		transaction = make_transaction(status="Initiated", provider_transaction_id="order_T8")
-		settings = frappe.get_doc("Razorpay Settings")
+		settings = make_account()
 
 		with (
 			patch(
@@ -380,7 +383,7 @@ class TestLedgerCompletion(IntegrationTestCase):
 
 	def test_reconcile_compares_at_currency_precision(self):
 		transaction = make_transaction(status="Initiated", provider_transaction_id="order_T8")
-		settings = frappe.get_doc("Razorpay Settings")
+		settings = make_account()
 
 		with (
 			patch(
@@ -514,10 +517,8 @@ class TestLedgerCompletion(IntegrationTestCase):
 			order_payment_success(
 				ir, json.dumps({"razorpay_payment_id": "pay_T1", "razorpay_signature": "sig"})
 			)
-			reconciliation.reconcile_payment_captured(
-				captured_event(transaction), frappe.get_doc("Razorpay Settings")
-			)
-			frappe.get_doc("Razorpay Settings").reconcile_transaction(transaction)
+			reconciliation.reconcile_payment_captured(captured_event(transaction), make_account())
+			make_account().reconcile_transaction(transaction)
 
 		authorize.assert_called_once_with("Completed")
 		self.assertEqual(frappe.db.get_value("Payment Transaction", transaction, "reference_authorized"), 1)
@@ -533,17 +534,8 @@ class TestWebhookLog(IntegrationTestCase):
 	def test_handle_event_dedupes_on_the_shared_log(self):
 		event = captured_event(make_transaction(status="Initiated"))
 		with patch.object(reconciliation, "route_event", return_value={"status_label": "Processed"}):
-			first = webhooks.handle_event(event, None)
-			second = webhooks.handle_event(event, None)
-
-		self.assertEqual(first, {"status": "ok"})
-		self.assertEqual(second, webhooks.DUPLICATE)
-
-	def test_source_is_stable_with_or_without_a_loaded_controller(self):
-		event = captured_event(make_transaction(status="Initiated"), payment_id="pay_SOURCE")
-		with patch.object(reconciliation, "route_event", return_value={"status_label": "Processed"}):
-			first = webhooks.handle_event(event, None, event_id="evt_SOURCE")
-			second = webhooks.handle_event(event, frappe.get_doc("Razorpay Settings"), event_id="evt_SOURCE")
+			first = webhooks.handle_event(event, make_account())
+			second = webhooks.handle_event(event, make_account())
 
 		self.assertEqual(first, {"status": "ok"})
 		self.assertEqual(second, webhooks.DUPLICATE)
@@ -560,7 +552,7 @@ class TestWebhookLog(IntegrationTestCase):
 				"error": "sweep attempt 2: previous failure",
 			}
 		).insert(ignore_permissions=True)
-		settings = frappe.get_doc("Razorpay Settings")
+		settings = make_account()
 
 		with (
 			patch.object(reconciliation, "route_event", side_effect=Exception("still down")),
@@ -598,7 +590,7 @@ class TestWebhookLog(IntegrationTestCase):
 
 	def test_is_webhook_configured_reads_the_secret(self):
 		settings = object.__new__(RazorpaySettings)
-		with patch(f"{CONTROLLER_MODULE}.get_webhook_secret", return_value="whsec_x"):
+		with patch.object(RazorpaySettings, "get_password", return_value="whsec_x"):
 			self.assertTrue(settings.is_webhook_configured())
-		with patch(f"{CONTROLLER_MODULE}.get_webhook_secret", return_value=None):
+		with patch.object(RazorpaySettings, "get_password", return_value=None):
 			self.assertFalse(settings.is_webhook_configured())

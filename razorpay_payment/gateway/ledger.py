@@ -17,15 +17,18 @@ from payment_core.utils import (
 	update_payment_transaction,
 )
 
+from razorpay_payment.gateway.accounts import DEFAULT_GATEWAY
 
-def gateway_string() -> str:
-	"""The canonical gateway identity: `<Payment Gateway row name>:<row name>`.
+
+def gateway_string(settings) -> str:
+	"""The canonical gateway identity: ``Razorpay:<Payment Gateway row>``.
 
 	Must match payment_core's desk action so checkout-created and desk-created
-	transactions for the same reference reuse each other. Razorpay Settings is
-	a Single and registers exactly one Payment Gateway row, named ``Razorpay``.
+	transactions for the same reference reuse each other. payment_core resolves
+	the account from the Payment Gateway row; the first account's row is
+	``Razorpay``, so its transactions and webhook logs keep ``Razorpay:Razorpay``.
 	"""
-	return "Razorpay:Razorpay"
+	return f"Razorpay:{settings.payment_gateway or DEFAULT_GATEWAY}"
 
 
 def ensure_payment_transaction(settings, data):
@@ -44,7 +47,7 @@ def ensure_payment_transaction(settings, data):
 	transaction = ensure_reference_transaction(
 		data.get("reference_doctype"),
 		data.get("reference_docname"),
-		gateway_string(),
+		gateway_string(settings),
 	)
 	# item assignment: callers pass either frappe._dict or a plain dict
 	data["payment_transaction"] = transaction
