@@ -44,6 +44,7 @@ scheduler_events = {
 
 # Custom field lifecycle.
 after_install = "razorpay_payment.install.after_install"
+after_app_install = "razorpay_payment.install.after_app_install"
 before_uninstall = "razorpay_payment.install.before_uninstall"
 after_migrate = ["razorpay_payment.install.after_install"]
 

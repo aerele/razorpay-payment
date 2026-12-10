@@ -10,33 +10,33 @@
 import json
 
 import frappe
-from frappe.utils.password import get_decrypted_password
 from payment_core.webhooks import DUPLICATE, get_or_create_log, mark_failed, mark_processed
 
 from razorpay_payment.gateway import reconciliation
+from razorpay_payment.gateway.accounts import get_webhook_secrets
 from razorpay_payment.gateway.client import verify_webhook_signature
 from razorpay_payment.gateway.ledger import gateway_string
 
-WEBHOOK_SECRET_CACHE_KEY = "razorpay_webhook_secret"
-
 
 def construct_event(raw_body, signature):
-	"""Verify the Razorpay webhook signature against the configured secret.
+	"""Verify the Razorpay webhook signature against each account's secret.
 
-	Returns the parsed event dict on success, None on failure.
+	Every account shares one webhook URL; the secret that verifies names the
+	account. Returns ``(event, account name)``, or ``(None, None)``.
 	"""
-	secret = get_webhook_secret()
-	if not secret:
+	secrets = get_webhook_secrets()
+	if not secrets:
 		frappe.log_error(
 			title="Razorpay Webhook Secret Missing",
 			message="Razorpay sent a webhook, but no Webhook Secret is configured in Razorpay Settings. "
 			"The webhook was rejected. Please configure the secret to automate settlement.",
 		)
-		return None
+		return None, None
 
-	if verify_webhook_signature(raw_body, signature, secret):
-		return json.loads(raw_body)
-	return None
+	for account, secret in secrets:
+		if verify_webhook_signature(raw_body, signature, secret):
+			return json.loads(raw_body), account
+	return None, None
 
 
 def handle_event(event, settings, event_id=None):
@@ -55,7 +55,7 @@ def handle_event(event, settings, event_id=None):
 		event_id = f"{event.get('event')}:{_provider_reference(event)}"
 	obj = _provider_reference(event)
 	log, duplicate = get_or_create_log(
-		source=gateway_string(),
+		source=gateway_string(settings),
 		event_id=event_id,
 		event_type=event.get("event"),
 		payload=event,
@@ -85,22 +85,6 @@ def handle_event(event, settings, event_id=None):
 		return {"status": "error"}
 
 	return {"status": "ok"}
-
-
-def get_webhook_secret():
-	"""Cache-through: read the encrypted webhook_secret from Razorpay Settings."""
-
-	def _load():
-		return get_decrypted_password(
-			"Razorpay Settings", "Razorpay Settings", "webhook_secret", raise_exception=False
-		)
-
-	return frappe.cache().get_value(WEBHOOK_SECRET_CACHE_KEY, _load)
-
-
-def clear_webhook_secret_cache():
-	"""Invalidate the cache (called from on_update/on_trash)."""
-	frappe.cache().delete_value(WEBHOOK_SECRET_CACHE_KEY)
 
 
 def _provider_reference(event):

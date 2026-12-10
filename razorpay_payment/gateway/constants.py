@@ -83,4 +83,27 @@ RAZORPAY_CUSTOM_FIELDS = {
 			"module": "Razorpay",
 		}
 	],
+	# the account's company: its Payment Requests use this account and settle into the payment account
+	"Razorpay Settings": [
+		{
+			"fieldname": "collection_company",
+			"fieldtype": "Link",
+			"options": "Company",
+			"label": "Company",
+			"insert_after": "company_column",
+			# the form would fill the user's default company; this account names its own
+			"ignore_user_permissions": 1,
+			"description": "Creates this company's Payment Gateway Account for this Razorpay account.",
+			"module": "Razorpay",
+		},
+		{
+			"fieldname": "payment_account",
+			"fieldtype": "Link",
+			"options": "Account",
+			"label": "Payment Account",
+			"insert_after": "collection_company",
+			"description": "The company's bank ledger that receives these payments.",
+			"module": "Razorpay",
+		},
+	],
 }

@@ -11,10 +11,11 @@ import frappe
 from frappe import _
 from frappe.integrations.utils import make_get_request
 from frappe.utils import cint, flt, getdate, now_datetime, nowdate
-from payment_core.utils import erpnext_app_import_guard
+from payment_core.utils import erpnext_app_import_guard, resolve_gateway_controller
 from payment_core.webhooks import mark_failed, mark_processed
 
 from razorpay_payment.gateway import collect_now
+from razorpay_payment.gateway.accounts import get_account
 from razorpay_payment.gateway.client import from_minor_units, get_razorpay_auth
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
 from razorpay_payment.gateway.ledger import (
@@ -40,6 +41,11 @@ def route_event(event, settings):
 	if order_id and (checkout := collect_now.find_checkout(order_id)):
 		result.update(_checkout_reference(checkout))
 	return result
+
+
+def _checkout_label(result):
+	# an event signed by another account is that account's delivery to process
+	return "Ignored" if result == collect_now.OTHER_ACCOUNT else "Processed"
 
 
 def _checkout_reference(checkout):
@@ -72,8 +78,8 @@ def reconcile_payment_captured(event, settings):  # dispatched via _HANDLERS
 
 	checkout = collect_now.find_checkout(order_id)
 	if checkout:
-		collect_now.verify_and_settle(settings, checkout.name, payment_id=payment_id)
-		return {"status_label": "Processed", **_checkout_reference(checkout)}
+		result = collect_now.verify_and_settle(settings, checkout.name, payment_id=payment_id)
+		return {"status_label": _checkout_label(result), **_checkout_reference(checkout)}
 
 	# Fetch the order: its notes are the server-minted binding, and its
 	# amount is the checkout's amount. Both are compared with the payment.
@@ -139,8 +145,8 @@ def mark_payment_failed(event, settings):  # dispatched via _HANDLERS
 
 	checkout = collect_now.find_checkout(order_id) if order_id else None
 	if checkout:
-		collect_now.verify_and_settle(settings, checkout.name, payment_id=payment_entity.get("id"))
-		return {"status_label": "Processed", **_checkout_reference(checkout)}
+		result = collect_now.verify_and_settle(settings, checkout.name, payment_id=payment_entity.get("id"))
+		return {"status_label": _checkout_label(result), **_checkout_reference(checkout)}
 
 	notes = {}
 	if order_id:
@@ -195,7 +201,7 @@ def sweep_pending():
 			frappe.get_all(
 				"Payment Webhook Log",
 				filters={"status": "Failed", "source": ("like", "Razorpay%")},
-				fields=["name", "payload", "event_type", "error"],
+				fields=["name", "source", "payload", "event_type", "error"],
 				order_by="creation asc",
 				limit=batch_size,
 			)
@@ -206,13 +212,15 @@ def sweep_pending():
 		frappe.log_error(frappe.get_traceback(), "Razorpay webhook sweep could not load pending events")
 		return
 
-	settings = None
+	accounts = {}
 	for row in rows:
 		frappe.db.savepoint("razorpay_webhook_sweep_row")
 		try:
 			event = frappe.parse_json(row.payload)
-			settings = settings or frappe.get_doc("Razorpay Settings", "Razorpay Settings")
-			result = route_event(event, settings) or {}
+			# the log's source names the account whose secret verified the event
+			if row.source not in accounts:
+				accounts[row.source] = resolve_gateway_controller(row.source) or get_account()
+			result = route_event(event, accounts[row.source]) or {}
 			mark_processed(
 				row.name,
 				status=result.get("status_label", "Processed"),

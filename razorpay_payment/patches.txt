@@ -4,3 +4,4 @@
 razorpay_payment.patches.reassign_razorpay_modules
 razorpay_payment.patches.remove_desktop_icon
 razorpay_payment.patches.migrate_webhook_log
+razorpay_payment.patches.move_settings_to_accounts
