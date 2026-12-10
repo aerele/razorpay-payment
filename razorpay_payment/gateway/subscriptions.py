@@ -13,6 +13,7 @@ from frappe.utils import cint, flt, get_url
 from payment_core.gateway_accounts import get_gateway_account
 from payment_core.utils import erpnext_app_import_guard
 
+from razorpay_payment.gateway.accounts import ACCOUNT_KEY
 from razorpay_payment.gateway.client import get_razorpay_auth, to_minor_units
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
 
@@ -83,6 +84,8 @@ def create_razorpay_subscription(gateway_controller, data):
 	Returns the ERPNext checkout URL (consistent with the Order flow).
 	"""
 	settings = frappe.get_doc("Razorpay Settings", gateway_controller)
+	# every later step of this checkout loads this account, whoever calls the hook
+	data[ACCOUNT_KEY] = settings.name
 	settings.data = frappe._dict(data)
 
 	integration_request = create_request_log(data, service_name="Razorpay")

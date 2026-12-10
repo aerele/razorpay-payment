@@ -9,6 +9,7 @@ from frappe.utils import cint, flt, get_url, validate_email_address
 from payment_core.utils import guard_payment_reference, validate_integration_request
 
 from razorpay_payment.gateway import collect_now
+from razorpay_payment.gateway.accounts import get_checkout_account
 from razorpay_payment.gateway.collect_now import POLICY, is_payable, record_client_failure
 from razorpay_payment.gateway.references import assert_reference_payable, get_razorpay_notes
 
@@ -29,7 +30,6 @@ expected_keys = (
 
 def get_context(context):
 	context.no_cache = 1
-	context.api_key = get_api_key()
 	payable = True
 
 	try:
@@ -38,11 +38,14 @@ def get_context(context):
 		# Only the data field is consumed — read it directly (no full-doc load).
 		data_json = frappe.db.get_value("Integration Request", frappe.form_dict["token"], "data")
 		payment_details = json.loads(data_json)
+		account = get_checkout_account(payment_details)
 		context.collect_now = cint(payment_details.get(POLICY))
 		if context.collect_now:
 			# Collect Now skips the payable check at payment time, so a stale link must not open checkout.
 			payable = is_payable(payment_details)
-			context.api_key = frappe.get_doc("Razorpay Settings").get_settings(payment_details).api_key
+			context.api_key = account.get_settings(payment_details).api_key
+		else:
+			context.api_key = get_api_key(account)
 		context.embedded = collect_now.is_embedded(payment_details)
 
 		for key in expected_keys:
@@ -107,8 +110,8 @@ def get_embedded_fields(api_key, token, data):
 	return [(name, value) for name, value in fields if value not in (None, "")]
 
 
-def get_api_key():
-	api_key = frappe.db.get_single_value("Razorpay Settings", "api_key")
+def get_api_key(account):
+	api_key = account.api_key
 	if cint(frappe.form_dict.get("use_sandbox")):
 		api_key = frappe.conf.sandbox_api_key
 
@@ -161,7 +164,7 @@ def make_payment(
 	)
 
 	# Frappe commits at request end, before the response reaches the browser.
-	return frappe.get_doc("Razorpay Settings").create_request(data)
+	return get_checkout_account(stored).create_request(data)
 
 
 @frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
@@ -212,7 +215,7 @@ def _embedded_result(token, form):
 			key: form.get(key) for key in ("razorpay_payment_id", "razorpay_order_id", "razorpay_signature")
 		}
 		return _verify_embedded(
-			token, lambda settings: collect_now.handle_callback(settings, token, stored, params)
+			token, stored, lambda settings: collect_now.handle_callback(settings, token, stored, params)
 		)
 
 	error = collect_now.parse_form_error(form)
@@ -221,17 +224,19 @@ def _embedded_result(token, form):
 	if payment_id := collect_now.reported_payment_id(stored, error):
 		# Razorpay's data creates the attempt row first; the browser's error fields are added after.
 		_verify_embedded(
-			token, lambda settings: collect_now.verify_and_settle(settings, token, payment_id=payment_id)
+			token,
+			stored,
+			lambda settings: collect_now.verify_and_settle(settings, token, payment_id=payment_id),
 		)
 	record_client_failure(token, error)
 	return collect_now.result_url(token)
 
 
-def _verify_embedded(token, verify):
+def _verify_embedded(token, stored, verify):
 	# Undo only the failed verification, not the rest of the request.
 	frappe.db.savepoint("embedded_callback")
 	try:
-		result = verify(frappe.get_doc("Razorpay Settings"))
+		result = verify(get_checkout_account(stored))
 	except Exception:
 		frappe.db.rollback(save_point="embedded_callback")
 		frappe.log_error(title="Razorpay embedded checkout callback failed")

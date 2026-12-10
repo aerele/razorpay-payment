@@ -54,12 +54,17 @@ bench --site <site-name> install-app razorpay_payment
 
 ## Configuration
 
-1. In the Desk, open **Razorpay Settings**.
-2. Enter the API key and API secret from the Razorpay Dashboard.
-3. Optionally set **Redirect To** to choose the page shown after a successful payment.
-4. Save the settings to create the Razorpay Payment Gateway.
-5. Use **Test Credentials** to verify the configured keys.
-6. Configure the generated Razorpay gateway in a Payment Gateway Account before creating Payment Requests.
+Each Razorpay account is one **Razorpay Settings** record.
+
+1. In the Desk, open **Razorpay Settings** and add an account. Its name cannot contain a colon (`:`).
+2. Enter the API key and API secret from that account's Razorpay Dashboard.
+3. On ERPNext, set the **Company** the account collects for and its bank ledger in **Payment Account**. On a site with more than one company, both are required for a new account. The Company cannot be changed once saved: create another account for another company.
+4. Optionally set **Redirect To** to choose the page shown after a successful payment.
+5. Save the account. The first account registers the `Razorpay` Payment Gateway, and each later one registers `Razorpay-<account name>`. With a Company, saving also creates that company's Payment Gateway Account.
+6. Use **Test Credentials** to verify the keys.
+7. In the Razorpay Dashboard, add a webhook for the **Webhook Endpoint** shown on the account, with a secret of its own. Enter the same secret in the account's **Webhook Secret**. Every account uses the same endpoint, and the secret tells the accounts apart, so two accounts cannot share a secret.
+
+After an upgrade from the single Razorpay Settings, the existing settings become an account named `Razorpay`. On a site with more than one company, set its Company and Payment Account.
 
 For subscription callbacks, create a webhook in the Razorpay Dashboard with this endpoint:
 
