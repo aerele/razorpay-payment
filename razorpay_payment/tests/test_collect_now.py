@@ -61,6 +61,7 @@ class CollectNowTestCase(TestCase):
 		self.frappe.db.set_value.side_effect = self._write
 		self.frappe.db.get_value.side_effect = self._get_value
 		self.frappe.get_doc.side_effect = self._get_doc
+		self.enterContext(patch.object(collect_now, "get_checkout_account", return_value=self.settings))
 		self.enterContext(patch.object(collect_now, "now_datetime", return_value=datetime(2026, 11, 25)))
 		self.enterContext(
 			patch.object(
@@ -97,6 +98,8 @@ class CollectNowTestCase(TestCase):
 			return self.payment_request
 		if fieldname == "creation":
 			return self.creation
+		if fieldname == "data":
+			return self.row.data
 		return self.checkout_link
 
 	def _orders(self, *payments):
@@ -367,7 +370,6 @@ class TestCollectNow(CollectNowTestCase):
 		self.assertEqual(self._evidence()[-1]["provider_status"], "failed")
 
 	def test_unresolved_payment_is_reported_once_after_the_window(self):
-		self.frappe.get_doc.return_value = self.settings
 		self.creation = datetime(2026, 11, 19)
 		self.row.data = json.dumps({**self.checkout, "razorpay_payment_id": "pay_1"})
 		self.fetch.return_value = self._orders({**self.payment, "status": "created"})
@@ -413,6 +415,7 @@ class TestCollectNow(CollectNowTestCase):
 			patch.object(razorpay_checkout, "validate_integration_request"),
 			patch.object(razorpay_checkout, "guard_payment_reference"),
 			patch.object(razorpay_checkout, "is_payable", return_value=False),
+			patch.object(razorpay_checkout, "get_checkout_account"),
 		):
 			frappe.Redirect = type("Redirect", (Exception,), {})
 			frappe.form_dict = {"token": "IR-1"}

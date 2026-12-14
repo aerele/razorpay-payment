@@ -28,7 +28,7 @@ class TestEmbeddedCheckout(CollectNowTestCase):
 		page = self.enterContext(patch.object(razorpay_checkout, "frappe"))
 		page.form_dict = _dict(form)
 		page.local.response = {}
-		page.get_doc.return_value = self.settings
+		self.enterContext(patch.object(razorpay_checkout, "get_checkout_account", return_value=self.settings))
 		page.db.get_value.side_effect = lambda doctype, name, fields, **kwargs: _dict(
 			integration_request_service=self.service, data=self.row.data
 		)
@@ -79,7 +79,7 @@ class TestEmbeddedCheckout(CollectNowTestCase):
 	def test_form_uses_only_the_stored_checkout(self):
 		page = self._page(token="IR-1", amount="1", order_id="order_evil")
 		page.db.get_value.side_effect = lambda *args, **kwargs: self.row.data
-		page.get_doc.return_value.get_settings.return_value.api_key = "rzp_test_key"
+		self.settings.get_settings.return_value.api_key = "rzp_test_key"
 		self.enterContext(patch.object(razorpay_checkout, "validate_integration_request"))
 		self.enterContext(patch.object(razorpay_checkout, "guard_payment_reference"))
 		self.enterContext(patch.object(razorpay_checkout, "is_payable", return_value=True))

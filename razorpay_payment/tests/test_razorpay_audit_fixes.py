@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.tests import IntegrationTestCase
 
+from razorpay_payment.gateway.accounts import ACCOUNT_KEY
 from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings import (
 	capture_payment,
 	get_api_key,
@@ -23,6 +24,8 @@ from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings impor
 	verify_callback_signature,
 )
 
+MODULE = "razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings"
+
 
 def _hmac(secret, body):
 	return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
@@ -32,29 +35,21 @@ class TestWebhookSignatureAuth(IntegrationTestCase):
 	"""C1/C6/C8/I8: razorpay_subscription_callback is gated on signature verification."""
 
 	def test_verify_callback_signature_false_without_secret(self):
-		with patch(
-			"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_doc"
-		) as gd:
-			gd.return_value.get_password.return_value = None
-			self.assertFalse(verify_callback_signature(b"{}", "sig"))
+		with patch(f"{MODULE}.accounts.get_webhook_secrets", return_value=[]):
+			self.assertIsNone(verify_callback_signature(b"{}", "sig"))
 
-	def test_verify_callback_signature_true_for_valid_hmac(self):
+	def test_verify_callback_signature_names_the_signing_account(self):
 		secret = "whsec_test"
 		body = b'{"event":"x"}'
-		with patch(
-			"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_doc"
-		) as gd:
-			gd.return_value.get_password.return_value = secret
-			self.assertTrue(verify_callback_signature(body, _hmac(secret, body)))
+		secrets = [("Other", "whsec_other"), ("Signer", secret)]
+		with patch(f"{MODULE}.accounts.get_webhook_secrets", return_value=secrets):
+			self.assertEqual(verify_callback_signature(body, _hmac(secret, body)), "Signer")
 
 	def test_verify_callback_signature_false_for_wrong_hmac(self):
 		secret = "whsec_test"
 		body = b'{"event":"x"}'
-		with patch(
-			"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_doc"
-		) as gd:
-			gd.return_value.get_password.return_value = secret
-			self.assertFalse(verify_callback_signature(body, "deadbeef"))
+		with patch(f"{MODULE}.accounts.get_webhook_secrets", return_value=[("Signer", secret)]):
+			self.assertIsNone(verify_callback_signature(body, "deadbeef"))
 
 	def test_callback_rejects_bad_signature_with_400(self):
 		frappe.local.request = MagicMock()
@@ -67,7 +62,7 @@ class TestWebhookSignatureAuth(IntegrationTestCase):
 			),
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.verify_callback_signature",
-				return_value=False,
+				return_value=None,
 			),
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_doc"
@@ -104,10 +99,8 @@ class TestGuestEndpointGuards(IntegrationTestCase):
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.has_permission"
 			) as hp,
-			patch(
-				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.get_single_value",
-				return_value="rzp_test_key",
-			),
+			patch(f"{MODULE}.accounts.get_default_account_name", return_value="Razorpay"),
+			patch(f"{MODULE}.frappe.db.get_value", return_value="rzp_test_key"),
 		):
 			key = get_api_key()
 		self.assertEqual(key, "rzp_test_key")
@@ -123,10 +116,8 @@ class TestGuestEndpointGuards(IntegrationTestCase):
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.has_permission"
 			) as hp,
-			patch(
-				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.get_single_value",
-				return_value="rzp_test_key",
-			),
+			patch(f"{MODULE}.accounts.get_default_account_name", return_value="Razorpay"),
+			patch(f"{MODULE}.frappe.db.get_value", return_value="rzp_test_key"),
 		):
 			key = get_api_key()
 		self.assertEqual(key, "rzp_test_key")
@@ -201,29 +192,22 @@ class TestGuestEndpointGuards(IntegrationTestCase):
 class TestCapturePaymentScheduler(IntegrationTestCase):
 	"""W1/W4/W5: capture_payment is guarded, batched, and never raises."""
 
-	def test_capture_payment_loads_controller_once_outside_loop(self):
-		"""The controller is loaded exactly once for the whole batch."""
+	def test_capture_payment_loads_each_account_once(self):
+		"""Each account's controller is loaded once for the whole batch."""
+		rows = [
+			frappe._dict(name=f"IR-{i}", data=json.dumps({ACCOUNT_KEY: account, "subscription_id": "sub_1"}))
+			for i, account in enumerate(("A", "B", "A"))
+		]
 		with (
-			patch(
-				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_doc"
-			) as gd,
-			patch(
-				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_all",
-				return_value=[],
-			),
-			patch(
-				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.count",
-				return_value=0,
-			),
-			patch("razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.sql"),
+			patch(f"{MODULE}.accounts.get_checkout_account") as load,
+			patch(f"{MODULE}.frappe.db.count", return_value=len(rows)),
+			patch(f"{MODULE}.frappe.get_all", return_value=rows),
 		):
 			capture_payment()
-		self.assertEqual(gd.call_count, 1)
+		self.assertEqual([c.args[0][ACCOUNT_KEY] for c in load.call_args_list], ["A", "B"])
 
 	def test_capture_payment_logs_and_returns_on_load_failure(self):
 		"""W5: a get_all failure logs and returns, never raises."""
-		# load the controller first: the get_all patch below is global and would break loading it
-		frappe.get_doc("Razorpay Settings")
 		with (
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.count",
@@ -243,9 +227,7 @@ class TestCapturePaymentScheduler(IntegrationTestCase):
 	def test_capture_payment_early_exits_when_nothing_pending(self):
 		"""I10: when the COUNT guard returns 0, no fetch or iteration runs."""
 		with (
-			patch(
-				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_doc"
-			) as gd,
+			patch(f"{MODULE}.accounts.get_checkout_account") as load,
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.count",
 				return_value=0,
@@ -258,8 +240,8 @@ class TestCapturePaymentScheduler(IntegrationTestCase):
 			) as update,
 		):
 			capture_payment()
-		# Controller loads once; COUNT guard returns 0; no get_all, no UPDATEs.
-		self.assertEqual(gd.call_count, 1)
+		# COUNT guard returns 0: no controller, no get_all, no UPDATEs.
+		load.assert_not_called()
 		cnt.assert_called_once()
 		ga.assert_not_called()
 		update.assert_not_called()
@@ -282,6 +264,7 @@ class TestCapturePaymentScheduler(IntegrationTestCase):
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.get_doc",
 				return_value=settings_mock,
 			),
+			patch(f"{MODULE}.accounts.get_checkout_account", return_value=settings_mock),
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.frappe.db.count",
 				return_value=len(rows),
@@ -344,6 +327,7 @@ class TestTestCredentialsButton(IntegrationTestCase):
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.create_payment_gateway"
 			),
 			patch("razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.call_hook_method"),
+			patch("razorpay_payment.gateway.accounts.company_required", return_value=False),
 			patch.object(RazorpaySettings, "validate_razorpay_credentails") as vrc,
 		):
 			settings.validate()
