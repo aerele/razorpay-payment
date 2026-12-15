@@ -10,6 +10,7 @@
   "payment_id",
   "status",
   "amount",
+  "fee",
   "currency",
   "method",
   "column_break_main",
@@ -54,6 +55,14 @@
    "read_only": 1,
    "options": "currency",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "fee",
+   "fieldtype": "Currency",
+   "label": "Razorpay Fee",
+   "options": "currency",
+   "read_only": 1,
+   "description": "Razorpay's fee, GST included. When the payer pays the charge, the amount includes it."
   },
   {
    "fieldname": "currency",
@@ -167,7 +176,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-07 20:05:17.583934",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Razorpay",
  "name": "Razorpay Payment Attempt",

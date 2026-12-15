@@ -97,6 +97,7 @@ from razorpay_payment.gateway.client import (
 	verify_webhook_signature,
 )
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
+from razorpay_payment.gateway.fees import covered_amount
 from razorpay_payment.gateway.references import (
 	assert_reference_payable,
 	get_razorpay_notes,
@@ -109,6 +110,10 @@ from razorpay_payment.gateway.subscriptions import create_razorpay_subscription
 REFUND_RECEIPT_MAX_LENGTH = 40
 REFUND_PAGE_SIZE = 100
 SETTLEMENT_CLAIM_TTL_SECONDS = 10 * 60
+# Integration Request error marking a captured payment that does not balance; it is reported once
+UNBALANCED_CAPTURE = (
+	"Captured Razorpay payment does not match the stored checkout. Review it before it is settled."
+)
 WEBHOOK_PATH = "/api/method/razorpay_payment.razorpay.doctype.razorpay_settings.webhooks"
 
 
@@ -839,7 +844,7 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		if str(data.get("order_id") or "").startswith("order_"):
 			if resp.get("order_id") != data.get("order_id"):
 				return False
-			if resp.get("amount") is not None and cint(resp.get("amount")) != cint(data.get("amount")):
+			if resp.get("amount") is not None and covered_amount(self, resp, data.get("amount")) is None:
 				return False
 			return True
 		# no provider binding on this token: fail closed
@@ -897,8 +902,9 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		data = getattr(self, "data", None) or {}
 		flags = getattr(self, "flags", None) or {}
 		verified = flags.get("collect_now_verified_payment")
+		amount_due = flags.get("razorpay_amount_due") or data.get("amount")
 		if verified:
-			return from_minor_units(verified["amount"], verified["currency"])
+			return self._booked_amount(verified, amount_due)
 		payment_id = flags.get("razorpay_payment_id") or data.get("razorpay_payment_id")
 		if not payment_id or not str(payment_id).startswith("pay_"):
 			return None
@@ -908,7 +914,14 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "Razorpay charged amount lookup failed")
 			return None
-		return from_minor_units(resp.get("amount"), resp.get("currency"))
+		return self._booked_amount(resp, amount_due)
+
+	def _booked_amount(self, payment, amount_due):
+		"""The charged amount to book, in major units: Razorpay's charge paid by the payer is not ours."""
+		covered = covered_amount(self, payment, amount_due)
+		return from_minor_units(
+			payment.get("amount") if covered is None else covered, payment.get("currency")
+		)
 
 	def annotate_payment_entry(self, payment_entry, pr):
 		"""Stamp the provider payment id onto the booked Payment Entry.
@@ -927,8 +940,8 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 			updates["razorpay_payment_id"] = payment_id
 		frappe.db.set_value("Payment Entry", payment_entry.name, updates, update_modified=False)
 
-	def settle_payment_request(self, pr, payment_id=None):
-		return settlement.settle_payment_request(self, pr, payment_id=payment_id)
+	def settle_payment_request(self, pr, payment_id=None, amount_due=None):
+		return settlement.settle_payment_request(self, pr, payment_id=payment_id, amount_due=amount_due)
 
 	def is_webhook_configured(self):
 		"""Structured webhook signal for payment_core (language-safe).
@@ -1027,6 +1040,9 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 		# the fetched payment must belong to this transaction's checkout: a
 		# captured payment for a different amount never settles it
 		charged = from_minor_units(resp.get("amount"), resp.get("currency"))
+		amount_due = to_minor_units(row.amount, row.currency or resp.get("currency") or "INR")
+		if covered_amount(self, resp, amount_due) is not None:
+			charged = row.amount
 		precision = get_amount_precision()
 		if charged is not None and flt(charged, precision) != flt(row.amount, precision):
 			frappe.logger("payment_core").warning(
@@ -1228,7 +1244,7 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 		rows = frappe.get_all(
 			"Integration Request",
 			filters={"status": "Authorized", "integration_request_service": "Razorpay"},
-			fields=["name", "data"],
+			fields=["name", "data", "error"],
 		)
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "Razorpay capture_payment could not load pending rows")
@@ -1268,16 +1284,38 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 				)
 
 				if resp.get("status") == "authorized":
+					if covered_amount(controller, resp, data.get("amount")) is None:
+						frappe.throw(_("Razorpay payment does not match the stored checkout."))
+					# Razorpay captures the authorized amount: with the payer paying the charge, it includes it
 					resp = make_post_request(
 						"https://api.razorpay.com/v1/payments/{}/capture".format(
 							data.get("razorpay_payment_id")
 						),
 						auth=(settings.api_key, settings.api_secret),
-						json={"amount": data.get("amount")},
+						json={"amount": resp["amount"]},
 					)
 
 			if resp.get("status") == "captured":
 				provider_captured = True
+				# A captured payment must balance. The row stays Authorized and is checked again
+				# each run, so it settles once the account is corrected; it is reported once.
+				if not is_sandbox and covered_amount(controller, resp, data.get("amount")) is None:
+					if row.error != UNBALANCED_CAPTURE:
+						frappe.db.set_value(
+							"Integration Request",
+							row.name,
+							"error",
+							UNBALANCED_CAPTURE,
+							update_modified=False,
+						)
+						frappe.log_error(
+							title="Razorpay captured payment does not match checkout",
+							message=f"Integration Request: {row.name}\nPayment: {resp.get('id')}"
+							f"\nAmount: {resp.get('amount')}\nFee: {resp.get('fee')}"
+							f"\nAmount due: {data.get('amount')}",
+						)
+					frappe.db.release_savepoint("razorpay_capture_row")
+					continue
 				payment_id = resp.get("id") or data.get("razorpay_payment_id")
 				data["razorpay_payment_id"] = payment_id
 				controller.integration_request = frappe.get_doc("Integration Request", row.name)

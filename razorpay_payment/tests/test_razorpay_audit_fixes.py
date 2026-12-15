@@ -249,7 +249,9 @@ class TestCapturePaymentScheduler(IntegrationTestCase):
 	def test_capture_payment_uses_bulk_update(self):
 		"""W4: one UPDATE per status bucket, not one set_value per row."""
 		rows = [
-			frappe._dict(name=f"IR-{i}", data=json.dumps({"razorpay_payment_id": f"pay_{i}"}))
+			frappe._dict(
+				name=f"IR-{i}", data=json.dumps({"razorpay_payment_id": f"pay_{i}", "amount": 10000})
+			)
 			for i in range(3)
 		]
 		settings_mock = MagicMock()
@@ -275,11 +277,11 @@ class TestCapturePaymentScheduler(IntegrationTestCase):
 			),
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.make_get_request",
-				return_value={"status": "authorized"},
+				return_value={"status": "authorized", "amount": 10000},
 			),
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.make_post_request",
-				return_value={"status": "captured"},
+				return_value={"status": "captured", "amount": 10000},
 			),
 			patch(
 				"razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings.ledger.sync_payment_transaction"

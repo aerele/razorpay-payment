@@ -46,6 +46,8 @@ class CollectNowTestCase(TestCase):
 		}
 		self.settings = MagicMock()
 		self.settings.flags = _dict()
+		# account fields read through get(), such as payer_pays_charge, default to off
+		self.settings.get.return_value = None
 		self.settings.get_settings.return_value = _dict(api_key="sandbox", api_secret="secret")
 		self.row = _dict(data=json.dumps(self.checkout), status="Queued", output="")
 		self.payment_request = _dict(docstatus=1, status="Requested")
@@ -155,7 +157,7 @@ class TestCollectNow(CollectNowTestCase):
 			timeout=collect_now.STATUS_API_TIMEOUT,
 		)
 		self.settings.settle_payment_request.assert_called_once_with(
-			self.frappe.get_doc.return_value, payment_id="pay_1"
+			self.frappe.get_doc.return_value, payment_id="pay_1", amount_due=25000
 		)
 		[entry] = self._evidence()
 		self.assertEqual(
@@ -263,7 +265,7 @@ class TestCollectNow(CollectNowTestCase):
 			timeout=collect_now.STATUS_API_TIMEOUT,
 		)
 		self.settings.settle_payment_request.assert_called_once_with(
-			self.frappe.get_doc.return_value, payment_id="pay_1"
+			self.frappe.get_doc.return_value, payment_id="pay_1", amount_due=25000
 		)
 		self.assertEqual(json.loads(self.row.data)["razorpay_payment_id"], "pay_1")
 
