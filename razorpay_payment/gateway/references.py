@@ -9,6 +9,7 @@ import json
 
 import frappe
 from frappe import _
+from frappe.utils import flt, fmt_money
 from payment_core.utils import (
 	authorize_reference,
 	is_subscription_reference,
@@ -108,3 +109,27 @@ def assert_reference_payable(reference_doctype, reference_docname):
 				)
 			)
 		frappe.throw(_("This payment has already been paid."))
+
+
+def assert_amount_saved(reference_docname, requested, saved, currency=None):
+	"""Block a checkout for a draft Payment Request whose amount was changed but not saved.
+
+	ERPNext creates the payment link in the Payment Request's before_submit, before the
+	submitted values are written. The order amount is read from the database, so a
+	draft submitted with an unsaved amount change would charge the old amount while
+	ERPNext records the new one.
+	"""
+	if requested in (None, "") or saved is None:
+		return
+	if frappe.db.get_value("Payment Request", reference_docname, "docstatus") != 0:
+		return
+	precision = frappe.get_precision("Payment Request", "grand_total")
+	if flt(requested, precision) == flt(saved, precision):
+		return
+	frappe.throw(
+		_("Save Payment Request {0} before submitting it: its saved amount {1} differs from {2}.").format(
+			frappe.bold(reference_docname),
+			fmt_money(saved, currency=currency),
+			fmt_money(requested, currency=currency),
+		)
+	)

@@ -99,6 +99,7 @@ from razorpay_payment.gateway.client import (
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
 from razorpay_payment.gateway.fees import covered_amount
 from razorpay_payment.gateway.references import (
+	assert_amount_saved,
 	assert_reference_payable,
 	get_razorpay_notes,
 	is_subscription_reference,
@@ -527,6 +528,8 @@ class RazorpaySettings(GatewayControllerMixin, Document):
 			meta = frappe.get_meta(reference_doctype)
 			if meta.has_field("grand_total") or meta.has_field("amount"):
 				amount, currency = get_reference_amount(reference_doctype, reference_docname)
+				if reference_doctype == "Payment Request":
+					assert_amount_saved(reference_docname, kwargs.get("amount"), amount, currency)
 				if amount is not None:
 					kwargs["amount"] = amount
 				if currency:
