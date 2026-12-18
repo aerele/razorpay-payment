@@ -64,6 +64,8 @@ Each Razorpay account is one **Razorpay Settings** record.
 6. Use **Test Credentials** to verify the keys.
 7. In the Razorpay Dashboard, add a webhook for the **Webhook Endpoint** shown on the account, with a secret of its own. Enter the same secret in the account's **Webhook Secret**. Every account uses the same endpoint, and the secret tells the accounts apart, so two accounts cannot share a secret.
 
+If Razorpay adds its transaction charge to the payer's total for an account (Razorpay's customer fee bearer setting), turn on **Payer Pays the Transaction Charge** on that account. A payment of the amount due plus Razorpay's fee is then accepted, and only the amount due is booked against the reference. The payer must pay Razorpay's full charge: a split of the charge is not supported. Each payment attempt records Razorpay's fee. A refund from the desk returns the amount entered, which does not include the charge. To return the charge too, refund from the Razorpay Dashboard.
+
 After an upgrade from the single Razorpay Settings, the existing settings become an account named `Razorpay`. On a site with more than one company, set its Company and Payment Account.
 
 For subscription callbacks, create a webhook in the Razorpay Dashboard with this endpoint:

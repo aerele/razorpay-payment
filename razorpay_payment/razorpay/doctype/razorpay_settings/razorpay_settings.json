@@ -210,6 +210,18 @@
    "fieldtype": "Check",
    "label": "Use Embedded Checkout",
    "read_only_depends_on": "eval:!doc.require_collect_now_status_verification"
+  },
+  {
+   "fieldname": "charges_section",
+   "fieldtype": "Section Break",
+   "label": "Transaction Charge"
+  },
+  {
+   "default": "0",
+   "fieldname": "payer_pays_charge",
+   "fieldtype": "Check",
+   "label": "Payer Pays the Transaction Charge",
+   "description": "Turn on only when Razorpay adds its transaction charge to the payer's total for this account. A payment of the amount due plus Razorpay's charge is then accepted, and only the amount due is booked. The payer must pay Razorpay's full charge: a split of the charge is not supported."
   }
  ],
  "hide_heading": 0,
@@ -221,7 +233,7 @@
  "issingle": 0,
  "istable": 0,
  "max_attachments": 0,
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Razorpay",
  "name": "Razorpay Settings",

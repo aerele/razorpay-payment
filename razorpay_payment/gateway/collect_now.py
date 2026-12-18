@@ -12,6 +12,7 @@ from payment_core.payment_status import get_payment_status_url
 from razorpay_payment.gateway.accounts import belongs_to, get_checkout_account
 from razorpay_payment.gateway.client import from_minor_units, verify_payment_signature
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
+from razorpay_payment.gateway.fees import covered_amount
 
 POLICY = "require_collect_now_status_verification"
 EMBEDDED_SETTING = "use_embedded_checkout"
@@ -37,6 +38,7 @@ PAYMENT_FIELDS = (
 	"entity",
 	"order_id",
 	"amount",
+	"fee",
 	"currency",
 	"status",
 	"method",
@@ -206,7 +208,7 @@ def verify_and_settle(settings, checkout, payment_id=None, *, allow_capture=Fals
 		if payment_id:
 			payment = _get(f"/payments/{payment_id}", credentials, calls)
 		else:
-			payment = _order_payment(data, credentials, calls)
+			payment = _order_payment(settings, data, credentials, calls)
 			if payment is None:
 				_record(checkout, row, data, calls, "no_attempt", row.status)
 				return "pending"
@@ -214,18 +216,27 @@ def verify_and_settle(settings, checkout, payment_id=None, *, allow_capture=Fals
 
 		if (
 			allow_capture
-			and _matches_checkout(data, payment_id, payment)
+			and _matches_checkout(settings, data, payment_id, payment)
 			and payment["status"] == "authorized"
 		):
 			if not is_payable(data):
 				return _close(checkout, row, data, calls, payment_id, "not_payable", "authorized")
-			_post(f"/payments/{payment_id}/capture", credentials, calls, {"amount": data["amount"]})
+			# Razorpay captures the authorized amount: with the payer paying the charge, it includes it
+			_post(f"/payments/{payment_id}/capture", credentials, calls, {"amount": payment["amount"]})
 			payment = _get(f"/payments/{payment_id}", credentials, calls)
 	except Exception:
 		_record(checkout, row, data, calls, "provider_unavailable", row.status or "Queued", payment_id)
 		return "pending"
 
-	if not _matches_checkout(data, payment_id, payment):
+	if not _matches_checkout(settings, data, payment_id, payment):
+		if _captured_on_order(data, payment_id, payment) and not _reported(row, payment_id):
+			# Razorpay holds the money but it does not pay this checkout: staff must review it
+			frappe.log_error(
+				title="Razorpay captured payment does not match checkout",
+				message=_review_message(checkout, data, payment_id, "mismatch")
+				+ f"\nAmount: {payment.get('amount')}\nFee: {payment.get('fee')}"
+				f"\nAmount due: {data.get('amount')}",
+			)
 		_record(
 			checkout,
 			row,
@@ -234,6 +245,7 @@ def verify_and_settle(settings, checkout, payment_id=None, *, allow_capture=Fals
 			"mismatch",
 			row.status if data.get("razorpay_payment_id") else "Failed",
 			payment_id,
+			_status(payment),
 		)
 		return "invalid"
 
@@ -254,7 +266,7 @@ def verify_and_settle(settings, checkout, payment_id=None, *, allow_capture=Fals
 	try:
 		settings.flags.collect_now_verified_payment = payment
 		pr = frappe.get_doc("Payment Request", data["reference_docname"])
-		settled = settings.settle_payment_request(pr, payment_id=payment_id)
+		settled = settings.settle_payment_request(pr, payment_id=payment_id, amount_due=data["amount"])
 	except Exception:
 		frappe.db.rollback(save_point="collect_now_accounting")
 		_record(checkout, row, data, calls, "accounting_pending", "Queued", payment_id, provider_status)
@@ -263,6 +275,7 @@ def verify_and_settle(settings, checkout, payment_id=None, *, allow_capture=Fals
 	finally:
 		settings.flags.collect_now_verified_payment = previous_payment
 		settings.flags.razorpay_payment_id = previous_payment_id
+		settings.flags.razorpay_amount_due = None
 
 	if not settled:
 		# The builder declines deterministically (e.g. the invoice has no outstanding), so retrying cannot help.
@@ -442,17 +455,25 @@ def is_payable(data):
 	return bool(pr) and pr.docstatus == 1 and pr.status not in ("Paid", "Cancelled")
 
 
-def _order_payment(data, credentials, calls):
+def _order_payment(settings, data, credentials, calls):
 	"""Pick the attempt that decides the order: captured, then authorized, then the latest."""
 	response = _get(f"/orders/{data['order_id']}/payments", credentials, calls)
 	items = response.get("items") if isinstance(response, dict) else None
 	attempts = [
 		payment
 		for payment in items or []
-		if isinstance(payment, dict) and _matches_checkout(data, payment.get("id"), payment)
+		if isinstance(payment, dict) and _matches_checkout(settings, data, payment.get("id"), payment)
 	]
 	if not attempts:
-		return None
+		# a captured payment that does not pay the checkout goes on to be reported as a mismatch
+		return next(
+			(
+				payment
+				for payment in items or []
+				if _captured_on_order(data, payment.get("id") if isinstance(payment, dict) else None, payment)
+			),
+			None,
+		)
 	rank = {"captured": 0, "authorized": 1}
 	return min(
 		attempts, key=lambda payment: (rank.get(payment["status"], 2), -(payment.get("created_at") or 0))
@@ -508,19 +529,44 @@ def _is_payment_id(value):
 	return isinstance(value, str) and value.startswith("pay_") and len(value) <= 40
 
 
-def _matches_checkout(data, payment_id, payment):
+def _matches_checkout(settings, data, payment_id, payment):
 	return (
 		isinstance(payment, dict)
 		and _is_payment_id(payment_id)
 		and payment.get("id") == payment_id
 		and bool(data.get("order_id"))
 		and payment.get("order_id") == data["order_id"]
-		and isinstance(payment.get("amount"), int)
-		and not isinstance(payment["amount"], bool)
-		and payment["amount"] == data.get("amount")
+		and covered_amount(settings, payment, data.get("amount")) is not None
 		and bool(data.get("currency"))
 		and payment.get("currency") == data["currency"]
 		and payment.get("status") in ("created", "authorized", "captured", "failed", "refunded")
+	)
+
+
+def _captured_on_order(data, payment_id, payment):
+	return (
+		isinstance(payment, dict)
+		and _is_payment_id(payment_id)
+		and payment.get("id") == payment_id
+		and bool(data.get("order_id"))
+		and payment.get("order_id") == data["order_id"]
+		and payment.get("status") == "captured"
+	)
+
+
+def _status(payment):
+	"""Razorpay's payment status, or None when the payment is malformed."""
+	status = payment.get("status") if isinstance(payment, dict) else None
+	return status if isinstance(status, str) else None
+
+
+def _reported(row, payment_id):
+	"""Whether a captured mismatch of this payment was already recorded, and so alerted."""
+	return any(
+		entry.get("outcome") == "mismatch"
+		and entry.get("payment_id") == payment_id
+		and entry.get("provider_status") == "captured"
+		for entry in _evidence(row.output)
 	)
 
 
@@ -623,8 +669,10 @@ def _save_attempts(checkout, data, calls):
 
 def _save_attempt(checkout, data, payment):
 	values = {
-		"status": ATTEMPT_STATUSES.get(payment.get("status"), "Created"),
+		"status": ATTEMPT_STATUSES.get(_status(payment), "Created"),
 		"amount": from_minor_units(payment.get("amount"), payment.get("currency")),
+		# Razorpay's fee with GST; when the payer pays the charge, the amount includes it
+		"fee": from_minor_units(payment.get("fee") or 0, payment.get("currency")),
 		"currency": payment.get("currency"),
 		"method": payment.get("method"),
 		"attempted_at": _from_timestamp(payment.get("created_at")),

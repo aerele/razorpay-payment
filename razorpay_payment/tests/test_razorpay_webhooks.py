@@ -191,7 +191,7 @@ class TestRazorpayWebhooks(IntegrationTestCase):
 			get_doc.return_value = pr
 			result = route_event(event, settings)
 
-		settings.settle_payment_request.assert_called_once_with(pr, payment_id="pay_001")
+		settings.settle_payment_request.assert_called_once_with(pr, payment_id="pay_001", amount_due=10000)
 		self.assertEqual(result["status_label"], "Processed")
 
 	@skipUnless(ERPNext_INSTALLED, "the Payment Entry settlement branch needs ERPNext")

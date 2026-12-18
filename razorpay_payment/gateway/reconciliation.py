@@ -18,6 +18,7 @@ from razorpay_payment.gateway import accounts, collect_now
 from razorpay_payment.gateway.accounts import get_account
 from razorpay_payment.gateway.client import from_minor_units, get_razorpay_auth
 from razorpay_payment.gateway.constants import RAZORPAY_API_BASE
+from razorpay_payment.gateway.fees import covered_amount
 from razorpay_payment.gateway.ledger import (
 	sync_payment_transaction,
 )
@@ -89,7 +90,7 @@ def reconcile_payment_captured(event, settings):  # dispatched via _HANDLERS
 	if _bound_to_other_account(notes, settings):
 		return {"status_label": "Ignored"}
 
-	if cint(payment_entity.get("amount")) != cint(order.get("amount")):
+	if covered_amount(settings, payment_entity, order.get("amount")) is None:
 		frappe.throw(_("Payment amount does not match the order amount"))
 
 	reference_doctype = notes.get("reference_doctype")
@@ -124,7 +125,7 @@ def reconcile_payment_captured(event, settings):  # dispatched via _HANDLERS
 
 	ref = frappe.get_doc(reference_doctype, reference_docname)
 	if ref.doctype == "Payment Request":
-		settings.settle_payment_request(ref, payment_id=payment_id)
+		settings.settle_payment_request(ref, payment_id=payment_id, amount_due=order.get("amount"))
 	elif hasattr(ref, "on_payment_authorized"):
 		ref.run_method("on_payment_authorized", "Completed")
 
