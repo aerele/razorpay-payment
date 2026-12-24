@@ -1358,7 +1358,10 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 		).run()
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["GET", "POST"]
+)
+@rate_limit(limit=30, seconds=60)
 def get_api_key():
 	# Publishable API key for the Razorpay checkout SDK. Authenticated callers
 	# must have read on Razorpay Settings; the guest checkout flow needs this
@@ -1370,7 +1373,10 @@ def get_api_key():
 	return frappe.db.get_value("Razorpay Settings", account, "api_key") if account else None
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
+@rate_limit(limit=30, seconds=60)
 def get_order(doctype: str, docname: str):
 	# Order returned to be consumed by razorpay.js. Authenticated callers must
 	# own the reference; guests reach this via the checkout flow (the reference
@@ -1386,7 +1392,10 @@ def get_order(doctype: str, docname: str):
 		frappe.throw(_("Could not create Razorpay order. Please contact Administrator"))
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
+@rate_limit(limit=30, seconds=60)
 def order_payment_success(integration_request: str, params: str):
 	"""Called by razorpay.js on order payment success, the params
 	contains razorpay_payment_id, razorpay_order_id, razorpay_signature
@@ -1425,7 +1434,9 @@ def order_payment_success(integration_request: str, params: str):
 		raise
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
 @rate_limit(limit=30, seconds=60 * 60)
 def order_payment_failure(integration_request: str, params: str):
 	"""Called by razorpay.js on failure.
@@ -1446,7 +1457,11 @@ def order_payment_failure(integration_request: str, params: str):
 	integration.db_set("error", frappe.as_json(json.loads(params)), update_modified=False)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
+# Set high so event bursts pass; Razorpay retries anything rejected with a 429
+@rate_limit(limit=1000, seconds=60)
 def razorpay_subscription_callback():
 	"""Razorpay subscription webhook receiver.
 

@@ -5,12 +5,17 @@
 # Verification/dispatch live in razorpay_payment.gateway.webhooks.
 
 import frappe
+from frappe.rate_limiter import rate_limit
 
 from razorpay_payment.gateway.accounts import get_account
 from razorpay_payment.gateway.webhooks import construct_event, handle_event
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
+# Set high so event bursts pass; Razorpay retries anything rejected with a 429
+@rate_limit(limit=1000, seconds=60)
 def webhooks():
 	"""Razorpay webhook receiver.
 
