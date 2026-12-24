@@ -52,7 +52,10 @@ class TestWebhookSignatureAuth(IntegrationTestCase):
 			self.assertIsNone(verify_callback_signature(body, "deadbeef"))
 
 	def test_callback_rejects_bad_signature_with_400(self):
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		self.addCleanup(setattr, frappe.local, "request_ip", getattr(frappe.local, "request_ip", None))
 		frappe.local.request = MagicMock()
+		frappe.local.request_ip = "127.0.0.1"
 		frappe.local.request.get_data.return_value = b"{}"
 		frappe.local.response = {}
 		with (

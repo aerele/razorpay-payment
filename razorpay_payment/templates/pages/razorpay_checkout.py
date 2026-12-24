@@ -118,7 +118,10 @@ def get_api_key(account):
 	return api_key
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
+@rate_limit(limit=30, seconds=60)
 def make_payment(
 	razorpay_payment_id: str,
 	options: str,
