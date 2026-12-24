@@ -118,7 +118,12 @@ def get_api_key(account):
 	return api_key
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+	allow_guest=True, methods=["POST"]
+)
+# the payer has already paid: many payers can share one IP (an office or a campus), and the
+# token and signature checks inside already protect it
+@rate_limit(limit=1000, seconds=60)
 def make_payment(
 	razorpay_payment_id: str,
 	options: str,
@@ -189,7 +194,9 @@ def record_payment_failure(token: str, error: str):
 @frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
 	allow_guest=True, methods=["POST"]
 )
-@rate_limit(limit=30, seconds=60 * 60)
+# the payer has already paid: many payers can share one IP (an office or a campus), and the
+# token and signature checks inside already protect it
+@rate_limit(limit=1000, seconds=60)
 def embedded_callback(token: str):
 	"""Receive the result Razorpay's hosted page posts back, then redirect the payer.
 
