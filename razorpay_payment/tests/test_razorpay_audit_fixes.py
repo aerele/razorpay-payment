@@ -23,6 +23,7 @@ from razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings impor
 	razorpay_subscription_callback,
 	verify_callback_signature,
 )
+from razorpay_payment.templates.pages.razorpay_checkout import embedded_callback, make_payment
 
 MODULE = "razorpay_payment.razorpay.doctype.razorpay_settings.razorpay_settings"
 
@@ -52,7 +53,10 @@ class TestWebhookSignatureAuth(IntegrationTestCase):
 			self.assertIsNone(verify_callback_signature(body, "deadbeef"))
 
 	def test_callback_rejects_bad_signature_with_400(self):
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		self.addCleanup(setattr, frappe.local, "request_ip", getattr(frappe.local, "request_ip", None))
 		frappe.local.request = MagicMock()
+		frappe.local.request_ip = "127.0.0.1"
 		frappe.local.request.get_data.return_value = b"{}"
 		frappe.local.response = {}
 		with (
@@ -187,6 +191,33 @@ class TestGuestEndpointGuards(IntegrationTestCase):
 			gd.return_value.get_razorpay_order.return_value = {"id": "order_1"}
 			get_order("Payment Request", "PR-1")
 		hp.assert_called_once_with("Payment Request", "read", "PR-1", throw=True)
+
+
+class TestPaidCallbacksShareAnIp(IntegrationTestCase):
+	"""The calls a payer's browser makes after paying must not hit the rate limit on a shared IP."""
+
+	def test_many_payers_behind_one_ip_are_not_rate_limited(self):
+		for name in ("request", "request_ip", "response"):
+			self.addCleanup(setattr, frappe.local, name, getattr(frappe.local, name, None))
+		frappe.local.request = MagicMock(method="POST")
+		# a fresh address, so earlier runs' counters don't add up
+		frappe.local.request_ip = f"10.0.{frappe.generate_hash(length=6)}"
+		calls = {
+			"make_payment": lambda: make_payment("pay_x", "{}", "Sales Invoice", "x", "no-such-token"),
+			"order_payment_success": lambda: order_payment_success("no-such-request", "{}"),
+			"embedded_callback": lambda: embedded_callback("no-such-token"),
+		}
+		for name, call in calls.items():
+			with self.subTest(name):
+				# a campus or an office: each bad token fails its own check, never the limit
+				for _ in range(100):
+					frappe.local.response = frappe._dict()
+					try:
+						call()
+					except frappe.RateLimitExceededError:
+						raise
+					except Exception:
+						pass
 
 
 class TestCapturePaymentScheduler(IntegrationTestCase):
