@@ -18,6 +18,7 @@ payment_gateway_settings_doctypes = ["Razorpay Settings"]
 
 # status-verified checkouts answer payment_core's /payment-status page
 payment_status_providers = ["razorpay_payment.gateway.collect_now.payment_status"]
+payment_receipt_context = ["razorpay_payment.gateway.collect_now.receipt_details"]
 
 # No add_to_apps_screen: gateways are payment_core plugins, configured from
 # the Payment Core workspace (Gateway Settings hub / analytics dashboard).

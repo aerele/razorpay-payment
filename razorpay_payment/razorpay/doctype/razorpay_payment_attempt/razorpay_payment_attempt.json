@@ -13,6 +13,7 @@
   "fee",
   "currency",
   "method",
+  "bank_reference",
   "column_break_main",
   "attempted_at",
   "last_checked",
@@ -76,6 +77,13 @@
    "fieldtype": "Data",
    "label": "Method",
    "read_only": 1
+  },
+  {
+   "fieldname": "bank_reference",
+   "fieldtype": "Data",
+   "label": "Bank Reference No",
+   "read_only": 1,
+   "description": "The bank's reference from Razorpay: RRN or UPI transaction ID, netbanking bank transaction ID, or card authorization code."
   },
   {
    "fieldname": "column_break_main",
@@ -176,7 +184,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-15 12:00:00.000000",
+ "modified": "2026-12-30 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Razorpay",
  "name": "Razorpay Payment Attempt",

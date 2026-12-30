@@ -7,6 +7,7 @@ import frappe
 from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import get_system_timezone
+from payment_core.payment_receipt import _add_hook_details
 from payment_core.payment_status import resolve_status, verify_params
 
 from razorpay_payment.gateway import collect_now
@@ -96,6 +97,43 @@ class TestPaymentAttempts(CollectNowTestCase):
 			),
 			("IR-1", "order_1", "PR-1", "Captured"),
 		)
+
+	def test_the_bank_reference_comes_from_razorpay(self):
+		cases = (
+			("netbanking", {"bank_transaction_id": "6463584"}, "6463584"),
+			("upi", {"rrn": "412345678901", "upi_transaction_id": "AXL1"}, "412345678901"),
+			("upi", {"rrn": None, "upi_transaction_id": "AXL1"}, "AXL1"),
+			("card", {"auth_code": "828553", "authentication_reference_number": "x"}, "828553"),
+			("wallet", {}, None),
+			("emi", None, None),
+		)
+		for method, acquirer_data, expected in cases:
+			with self.subTest(method=method, acquirer_data=acquirer_data):
+				self.attempts.clear()
+				self.row.update(status="Queued", output="")
+				self.fetch.return_value = self._payment(
+					"pay_1", "captured", method=method, acquirer_data=acquirer_data
+				)
+				self.assertEqual(self._verify(payment_id="pay_1"), "completed")
+				self.assertEqual(self.attempts["pay_1"].get("bank_reference"), expected)
+
+	def test_only_bank_references_are_kept_as_evidence(self):
+		acquirer_data = {"rrn": "412345678901", "authentication_reference_number": "secret"}
+		self.fetch.return_value = self._payment("pay_1", "captured", acquirer_data=acquirer_data)
+		self.assertEqual(self._verify(payment_id="pay_1"), "completed")
+		responses = [call["response"] for entry in self._evidence() for call in entry.get("calls", [])]
+		self.assertIn({"rrn": "412345678901"}, [response.get("acquirer_data") for response in responses])
+
+	def test_a_later_check_without_acquirer_data_keeps_the_reference(self):
+		self.fetch.return_value = self._payment(
+			"pay_1", "captured", acquirer_data={"bank_transaction_id": "6463584"}
+		)
+		self.assertEqual(self._verify(payment_id="pay_1"), "completed")
+		self.row.status = "Queued"
+		self.fetch.return_value = self._payment("pay_1", "captured")
+		self.assertEqual(self._verify(payment_id="pay_1"), "completed")
+		self.assertEqual(self.fetch.call_count, 2)
+		self.assertEqual(self.attempts["pay_1"]["bank_reference"], "6463584")
 
 
 class TestPaymentStatusProvider(CollectNowTestCase):
@@ -227,3 +265,39 @@ class TestAttemptRecord(IntegrationTestCase):
 			(row.name, row.integration_request, row.order_id, row.reference_docname, row.status),
 			("pay_site1", checkout, "order_site", reference.name, "Failed"),
 		)
+
+
+class TestReceiptBankReference(IntegrationTestCase):
+	def _attempt(self, status, bank_reference):
+		payment_id = f"pay_{frappe.generate_hash(length=10)}"
+		frappe.get_doc(
+			{
+				"doctype": collect_now.ATTEMPT,
+				"payment_id": payment_id,
+				"status": status,
+				"currency": "INR",
+				"bank_reference": bank_reference,
+			}
+		).insert()
+		return payment_id
+
+	def _details(self, reference_no):
+		context = _dict(details=[])
+		_add_hook_details(_dict(reference_no=reference_no), context)
+		return [(row.label, row.value) for row in context.details]
+
+	def test_the_receipt_shows_the_bank_reference(self):
+		payment_id = self._attempt("Captured", "6463584")
+		self.assertEqual(self._details(payment_id), [("Bank Reference No", "6463584")])
+
+	def test_the_receipt_has_no_row_without_a_captured_reference(self):
+		cases = (
+			("not captured", self._attempt("Failed", "6463584")),
+			("no reference", self._attempt("Captured", None)),
+			("no attempt", "pay_unknown123"),
+			("not a Razorpay payment", "NEFT-123"),
+			("no reference no", None),
+		)
+		for case, reference_no in cases:
+			with self.subTest(case=case):
+				self.assertEqual(self._details(reference_no), [])

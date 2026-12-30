@@ -52,8 +52,12 @@ PAYMENT_FIELDS = (
 	"error_reason",
 	"created_at",
 )
+# acquirer_data keys that carry the bank's reference, most useful first: RRN (UPI, cards),
+# UPI transaction ID, netbanking bank transaction ID, card authorization code
+BANK_REFERENCE_KEYS = ("rrn", "upi_transaction_id", "bank_transaction_id", "auth_code")
 CLIENT_ERROR_FIELDS = ("code", "description", "source", "step", "reason")
 CLIENT_ERROR_MAX_LENGTH = 140
+BANK_REFERENCE_MAX_LENGTH = 140
 DEDUPE_KEYS = ("source", "outcome", "payment_id", "provider_status", "error")
 ATTEMPT = "Razorpay Payment Attempt"
 ATTEMPT_STATUSES = {
@@ -522,7 +526,14 @@ def _redact(response):
 			"count": response.get("count"),
 			"items": [_redact(item) for item in items if isinstance(item, dict)],
 		}
-	return {field: response[field] for field in PAYMENT_FIELDS if field in response}
+	redacted = {field: response[field] for field in PAYMENT_FIELDS if field in response}
+	if isinstance(response.get("acquirer_data"), dict):
+		redacted["acquirer_data"] = {
+			key: response["acquirer_data"][key]
+			for key in BANK_REFERENCE_KEYS
+			if key in response["acquirer_data"]
+		}
+	return redacted
 
 
 def _is_payment_id(value):
@@ -679,11 +690,35 @@ def _save_attempt(checkout, data, payment):
 		"last_checked": now_datetime(),
 		**_attempt_errors({key: payment.get(f"error_{key}") for key in ATTEMPT_ERROR_FIELDS}),
 	}
+	if bank_reference := _bank_reference(payment):
+		values["bank_reference"] = bank_reference
 	if _attempt_exists(payment["id"]):
 		# Razorpay confirmed this payment belongs to the order, so the server's binding wins.
 		frappe.db.set_value(ATTEMPT, payment["id"], {**_attempt_binding(checkout, data), **values})
 	else:
 		_insert_attempt(checkout, data, payment["id"], values)
+
+
+def _bank_reference(payment):
+	acquirer_data = payment.get("acquirer_data")
+	if not isinstance(acquirer_data, dict):
+		return None
+	for key in BANK_REFERENCE_KEYS:
+		if acquirer_data.get(key) not in (None, ""):
+			return str(acquirer_data[key])[:BANK_REFERENCE_MAX_LENGTH]
+	return None
+
+
+def receipt_details(payment_entry, context):
+	"""payment_core receipt hook: the bank's reference for a Razorpay payment."""
+	if not _is_payment_id(payment_entry.reference_no):
+		return {}
+	bank_reference = frappe.db.get_value(
+		ATTEMPT, {"name": payment_entry.reference_no, "status": "Captured"}, "bank_reference"
+	)
+	if not bank_reference:
+		return {}
+	return {"details": [{"label": _("Bank Reference No"), "value": bank_reference}]}
 
 
 def _save_reported_attempt(checkout, payment_id, error):
